@@ -1,0 +1,6 @@
+{
+  "name": "ApexOBD",
+  "description": "Real-time Bluetooth OBD2 engine telemetry dashboard with selectable analog, digital, and hybrid gauge clusters and DTC diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
