@@ -44,6 +44,17 @@ jobs:
       - name: Configure .env
         run: cp .env.example .env
 
+      - name: Configure google-services.json (optional secret)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ] && [ ! -f app/google-services.json ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json is missing. Add repository secret GOOGLE_SERVICES_JSON for working Firebase & Google Sign-In in the CI APK."
+          fi
+
       - name: Ensure Android API 37 SDK is available
         run: |
           SDK_PATH="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
