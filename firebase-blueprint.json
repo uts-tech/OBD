@@ -1,0 +1,305 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private ApexOBD account metadata for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google Sign-In."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "CloudVehicle": {
+      "title": "Vehicle Profile",
+      "description": "Saved car or two-wheeler profile synced per user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this vehicle."
+        },
+        "name": {
+          "type": "string",
+          "description": "Vehicle nickname."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["CAR", "TWO_WHEELER"],
+          "description": "Vehicle category used for telemetry thresholds and gauge scaling."
+        },
+        "make": {
+          "type": "string",
+          "description": "Vehicle manufacturer."
+        },
+        "model": {
+          "type": "string",
+          "description": "Vehicle model name."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Optional model year."
+        },
+        "vin": {
+          "type": "string",
+          "description": "Optional VIN or chassis number."
+        },
+        "fuelType": {
+          "type": "string",
+          "description": "Configured fuel type identifier (e.g. E20, XP95, XP100, HSD, XTRAMILE)."
+        },
+        "engineDisplacementL": {
+          "type": "number",
+          "description": "Engine displacement in liters."
+        },
+        "tankCapacityL": {
+          "type": "number",
+          "description": "Fuel tank capacity in liters."
+        },
+        "volumetricEfficiencyPct": {
+          "type": "integer",
+          "description": "Engine volumetric efficiency percentage."
+        },
+        "fuelTrimFactor": {
+          "type": "number",
+          "description": "Fuel economy calibration factor."
+        },
+        "redlineRpm": {
+          "type": "integer",
+          "description": "Configured engine redline RPM."
+        },
+        "shiftLightRpm": {
+          "type": "integer",
+          "description": "Configured shift light RPM."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "category",
+        "make",
+        "model",
+        "vin",
+        "fuelType",
+        "engineDisplacementL",
+        "tankCapacityL",
+        "volumetricEfficiencyPct",
+        "fuelTrimFactor",
+        "redlineRpm",
+        "shiftLightRpm",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudFuelUp": {
+      "title": "Fuel-Up Entry",
+      "description": "Per-vehicle fuel refill log entry with INR pricing.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this entry."
+        },
+        "vehicleName": {
+          "type": "string",
+          "description": "Name of the vehicle at the time of refill."
+        },
+        "vehicleKey": {
+          "type": "string",
+          "description": "Stable vehicle document key reference."
+        },
+        "fuelType": {
+          "type": "string",
+          "description": "Fuel type filled."
+        },
+        "liters": {
+          "type": "number",
+          "description": "Liters filled."
+        },
+        "pricePerLiter": {
+          "type": "number",
+          "description": "Fuel price per liter in INR."
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "Total refill cost in INR."
+        },
+        "odometerKm": {
+          "type": "number",
+          "description": "Odometer reading in km."
+        },
+        "fullTank": {
+          "type": "boolean",
+          "description": "True if filled to full tank."
+        },
+        "recordedAtMs": {
+          "type": "integer",
+          "description": "User-selected refill epoch milliseconds."
+        },
+        "stationNote": {
+          "type": "string",
+          "description": "Optional station or fuel note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "vehicleName",
+        "vehicleKey",
+        "fuelType",
+        "liters",
+        "pricePerLiter",
+        "totalCost",
+        "odometerKm",
+        "fullTank",
+        "recordedAtMs",
+        "stationNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudTrip": {
+      "title": "Trip Summary",
+      "description": "Recorded OBD2 and GPS trip summary synced per user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this trip."
+        },
+        "vehicleKey": {
+          "type": "string",
+          "description": "Stable vehicle document key reference."
+        },
+        "vehicleName": {
+          "type": "string",
+          "description": "Name of the vehicle for this trip."
+        },
+        "title": {
+          "type": "string",
+          "description": "Trip display title."
+        },
+        "startTimeMs": {
+          "type": "integer",
+          "description": "Trip start epoch milliseconds."
+        },
+        "endTimeMs": {
+          "type": "integer",
+          "description": "Trip end epoch milliseconds."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Trip distance in kilometers."
+        },
+        "fuelUsedLiters": {
+          "type": "number",
+          "description": "Estimated fuel used in liters."
+        },
+        "avgLPer100km": {
+          "type": "number",
+          "description": "Optional average fuel economy in L/100km."
+        },
+        "maxSpeedKmh": {
+          "type": "integer",
+          "description": "Maximum speed in km/h."
+        },
+        "maxRpm": {
+          "type": "integer",
+          "description": "Maximum engine RPM."
+        },
+        "fuelType": {
+          "type": "string",
+          "description": "Fuel type used during the trip."
+        },
+        "estimatedCost": {
+          "type": "number",
+          "description": "Estimated trip fuel cost in INR."
+        },
+        "simulation": {
+          "type": "boolean",
+          "description": "True if recorded in Safety Simulation Mode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "vehicleKey",
+        "vehicleName",
+        "title",
+        "startTimeMs",
+        "endTimeMs",
+        "distanceKm",
+        "fuelUsedLiters",
+        "maxSpeedKmh",
+        "maxRpm",
+        "fuelType",
+        "estimatedCost",
+        "simulation",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile metadata."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/CloudVehicle" },
+      "description": "Saved vehicle profiles belonging to the user."
+    },
+    "/users/{userId}/fuel_ups/{fuelUpId}": {
+      "schema": { "$ref": "#/entities/CloudFuelUp" },
+      "description": "Fuel-up refill records belonging to the user."
+    },
+    "/users/{userId}/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/CloudTrip" },
+      "description": "Recorded trip summaries belonging to the user."
+    }
+  }
+}

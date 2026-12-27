@@ -92,6 +92,9 @@ class ObdBluetoothManager(private val context: Context) {
     private val _terminalLog = MutableStateFlow<List<TerminalEntry>>(emptyList())
     val terminalLog: StateFlow<List<TerminalEntry>> = _terminalLog.asStateFlow()
 
+    private val _detectedVin = MutableStateFlow<String?>(null)
+    val detectedVin: StateFlow<String?> = _detectedVin.asStateFlow()
+
     private var classicSocket: BluetoothSocket? = null
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
@@ -107,6 +110,7 @@ class ObdBluetoothManager(private val context: Context) {
     private var simulationJob: Job? = null
     private var scanTimeoutJob: Job? = null
     private var discoveryReceiverRegistered = false
+    @Volatile private var isTwoWheelerSim: Boolean = false
 
     fun requiredPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -484,6 +488,12 @@ class ObdBluetoothManager(private val context: Context) {
             .trim()
             .ifBlank { "AUTO" }
 
+        // Automatically query vehicle VIN via OBD2 Mode 09 PID 02
+        _connectionState.value = ConnectionState.Initializing(deviceItem.name, "VIN (0902)")
+        val vinRaw = sendCommand(ObdProtocol.PID_VIN, logToTerminal = true)
+        val vin = ObdProtocol.parseVinResponse(vinRaw)
+        _detectedVin.value = vin
+
         _connectionState.value = ConnectionState.Connected(
             deviceName = deviceItem.name,
             address = deviceItem.address,
@@ -640,56 +650,119 @@ class ObdBluetoothManager(private val context: Context) {
         return ok
     }
 
+    suspend fun readVin(): String? {
+        val resp = sendCommand(ObdProtocol.PID_VIN, logToTerminal = true)
+        val vin = ObdProtocol.parseVinResponse(resp)
+        if (vin != null) {
+            _detectedVin.value = vin
+        }
+        return vin
+    }
+
+    fun setTwoWheelerSimulation(enabled: Boolean) {
+        isTwoWheelerSim = enabled
+    }
+
     /**
      * Explicit Safety Simulation Mode for bench testing UI gauges without an attached vehicle.
      * Strictly OFF by default and visibly flagged across the entire app via [ConnectionState.Simulation].
      */
-    fun startBenchSimulation() {
+    fun startBenchSimulation(twoWheeler: Boolean = isTwoWheelerSim) {
+        isTwoWheelerSim = twoWheeler
         stopDiscovery()
         disconnectInternal()
-        _connectionState.value = ConnectionState.Simulation("Safety Simulation Mode")
-        appendTerminal("SYS", "Safety Simulation Mode enabled (not live vehicle data)")
+        val label = if (twoWheeler) "Safety Simulation Mode · Two-Wheeler" else "Safety Simulation Mode"
+        _connectionState.value = ConnectionState.Simulation(label)
+        appendTerminal(
+            "SYS",
+            if (twoWheeler) {
+                "Safety Simulation Mode enabled (Two-Wheeler profile — not live data)"
+            } else {
+                "Safety Simulation Mode enabled (not live vehicle data)"
+            }
+        )
 
         simulationJob = scope.launch {
             val startTime = System.currentTimeMillis()
             while (isActive && _connectionState.value is ConnectionState.Simulation) {
                 val t = (System.currentTimeMillis() - startTime) / 1000.0
-                // Smooth accelerating pull & gear shifts across a 16-second loop
                 val cycle = t % 16.0
-                val (speed, rpm, throttle, gearFactor) = when {
-                    cycle < 1.8 -> Quad(0f, 820f + 90f * sin(t * 4.0).toFloat(), 6f, 0.25f)
-                    cycle < 4.5 -> {
-                        val p = ((cycle - 1.8) / 2.7).toFloat()
-                        Quad(p * 42f, 1600f + p * 4300f, 68f + p * 16f, 0.7f)
+                val bike = isTwoWheelerSim
+                val (speed, rpm, throttle, gearFactor) = if (bike) {
+                    // Authentic motorcycle curve: ~1,320 RPM idle, brisk pulls to ~10,400 RPM
+                    when {
+                        cycle < 1.8 -> Quad(0f, 1320f + 110f * sin(t * 5.0).toFloat(), 5f, 0.22f)
+                        cycle < 4.4 -> {
+                            val p = ((cycle - 1.8) / 2.6).toFloat()
+                            Quad(p * 44f, 2600f + p * 6800f, 64f + p * 22f, 0.72f)
+                        }
+                        cycle < 7.4 -> {
+                            val p = ((cycle - 4.4) / 3.0).toFloat()
+                            Quad(44f + p * 42f, 4800f + p * 5400f, 76f, 0.85f)
+                        }
+                        cycle < 10.6 -> {
+                            val p = ((cycle - 7.4) / 3.2).toFloat()
+                            Quad(86f + p * 28f, 5400f + p * 4100f, 62f, 0.74f)
+                        }
+                        cycle < 13.0 -> {
+                            val p = ((cycle - 10.6) / 2.4).toFloat()
+                            Quad(114f - p * 42f, 6800f - p * 2600f, 16f, 0.32f)
+                        }
+                        else -> {
+                            val p = ((cycle - 13.0) / 3.0).toFloat()
+                            Quad(72f * (1f - p), 4200f * (1f - p) + 1320f * p, 4f, 0.18f)
+                        }
                     }
-                    cycle < 7.5 -> {
-                        val p = ((cycle - 4.5) / 3.0).toFloat()
-                        Quad(42f + p * 46f, 2900f + p * 3400f, 82f, 0.85f)
-                    }
-                    cycle < 10.5 -> {
-                        val p = ((cycle - 7.5) / 3.0).toFloat()
-                        Quad(88f + p * 40f, 3400f + p * 2700f, 74f, 0.78f)
-                    }
-                    cycle < 13.0 -> {
-                        val p = ((cycle - 10.5) / 2.5).toFloat()
-                        Quad(128f - p * 48f, 4400f - p * 1800f, 18f, 0.35f)
-                    }
-                    else -> {
-                        val p = ((cycle - 13.0) / 3.0).toFloat()
-                        Quad(80f * (1f - p), 2600f * (1f - p) + 840f * p, 4f, 0.2f)
+                } else {
+                    // Smooth accelerating pull & gear shifts across a 16-second loop
+                    when {
+                        cycle < 1.8 -> Quad(0f, 820f + 90f * sin(t * 4.0).toFloat(), 6f, 0.25f)
+                        cycle < 4.5 -> {
+                            val p = ((cycle - 1.8) / 2.7).toFloat()
+                            Quad(p * 42f, 1600f + p * 4300f, 68f + p * 16f, 0.7f)
+                        }
+                        cycle < 7.5 -> {
+                            val p = ((cycle - 4.5) / 3.0).toFloat()
+                            Quad(42f + p * 46f, 2900f + p * 3400f, 82f, 0.85f)
+                        }
+                        cycle < 10.5 -> {
+                            val p = ((cycle - 7.5) / 3.0).toFloat()
+                            Quad(88f + p * 40f, 3400f + p * 2700f, 74f, 0.78f)
+                        }
+                        cycle < 13.0 -> {
+                            val p = ((cycle - 10.5) / 2.5).toFloat()
+                            Quad(128f - p * 48f, 4400f - p * 1800f, 18f, 0.35f)
+                        }
+                        else -> {
+                            val p = ((cycle - 13.0) / 3.0).toFloat()
+                            Quad(80f * (1f - p), 2600f * (1f - p) + 840f * p, 4f, 0.2f)
+                        }
                     }
                 }
-                val coolant = (86 + 6 * sin(t * 0.15)).toInt()
-                val intake = (29 + 5 * sin(t * 0.12 + 0.8)).toInt()
-                val load = ((throttle * 0.82f) + (rpm / 7500f) * 22f).toInt().coerceIn(10, 99)
-                val map = (32 + (throttle * 1.15f) * gearFactor).toInt().coerceIn(28, 165)
-                val maf = ((rpm / 6500f) * (throttle / 100f) * 145f + 3.2f).coerceIn(2.5f, 180f)
-                val timing = (12f + (rpm / 1000f) * 3.1f - (load / 35f)).coerceIn(4f, 36f)
-                val voltage = (13.9f + 0.25f * sin(t * 1.3)).toFloat()
+                val coolant = if (bike) (82 + 7 * sin(t * 0.18)).toInt() else (86 + 6 * sin(t * 0.15)).toInt()
+                val intake = (30 + 4 * sin(t * 0.12 + 0.8)).toInt()
+                val load = if (bike) {
+                    ((throttle * 0.78f) + (rpm / 11500f) * 20f).toInt().coerceIn(8, 98)
+                } else {
+                    ((throttle * 0.82f) + (rpm / 7500f) * 22f).toInt().coerceIn(10, 99)
+                }
+                val map = if (bike) {
+                    (34 + (throttle * 0.75f) * gearFactor).toInt().coerceIn(28, 106)
+                } else {
+                    (32 + (throttle * 1.15f) * gearFactor).toInt().coerceIn(28, 165)
+                }
+                // Smaller motorcycle airflow (~1.1–22 g/s) produces authentic ~28–50 km/L economy
+                val maf = if (bike) {
+                    ((rpm / 10500f) * (throttle / 100f) * 21f + 1.1f).coerceIn(0.9f, 28f)
+                } else {
+                    ((rpm / 6500f) * (throttle / 100f) * 145f + 3.2f).coerceIn(2.5f, 180f)
+                }
+                val timing = (12f + (rpm / if (bike) 1600f else 1000f) * 3.1f - (load / 35f)).coerceIn(4f, 38f)
+                val voltage = (13.8f + 0.28f * sin(t * 1.3)).toFloat()
                 val fuel = (68 - ((t / 60.0) % 4).toInt()).coerceIn(12, 100)
 
                 _telemetry.value = EngineTelemetry(
-                    rpm = rpm.toInt().coerceIn(0, 8000),
+                    rpm = rpm.toInt().coerceIn(0, 16000),
                     speedKmh = speed.toInt().coerceIn(0, 260),
                     coolantTempC = coolant,
                     engineLoadPct = load,
@@ -726,6 +799,8 @@ class ObdBluetoothManager(private val context: Context) {
             ObdProtocol.CMD_VOLTAGE -> "14.1V"
             ObdProtocol.CMD_PROTOCOL -> "ISO 15765-4 (CAN 11/500) [SIM]"
             ObdProtocol.PID_MONITOR_STATUS -> "41 01 00 07 E5 00"
+            // Standard CAN multi-frame hex for sample VIN "1HGCM82633A004352"
+            ObdProtocol.PID_VIN -> "0: 49 02 01 31 48 47\r1: 43 4D 38 32 36 33 33\r2: 41 30 30 34 33 35 32"
             else -> "OK [SIM]"
         }
     }
@@ -733,6 +808,7 @@ class ObdBluetoothManager(private val context: Context) {
     fun disconnect() {
         stopSimulation()
         disconnectInternal()
+        _detectedVin.value = null
         _connectionState.value = ConnectionState.Disconnected
         _telemetry.value = EngineTelemetry()
     }

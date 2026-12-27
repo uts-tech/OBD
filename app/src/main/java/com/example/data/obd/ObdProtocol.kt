@@ -22,6 +22,7 @@ object ObdProtocol {
     const val CMD_VOLTAGE = "ATRV"
     const val CMD_READ_DTC = "03"
     const val CMD_CLEAR_DTC = "04"
+    const val PID_VIN = "0902"
 
     const val PID_MONITOR_STATUS = "0101"
     const val PID_ENGINE_LOAD = "0104"
@@ -171,6 +172,94 @@ object ObdProtocol {
         return milOn to count
     }
 
+    /**
+     * Parses Mode 09 PID 02 ("49 02 ...") multi-frame CAN or legacy single-line VIN responses
+     * into a standardized 17-character uppercase VIN string.
+     */
+    fun parseVinResponse(raw: String): String? {
+        if (raw.isBlank() || isErrorResponse(raw)) return null
+        val lines = raw.split('\r', '\n')
+            .map { it.trim().uppercase() }
+            .filter { it.isNotEmpty() && !it.startsWith("SEARCHING") && it != "014" }
+
+        val hexBuilder = StringBuilder()
+        var sawHeader = false
+        for (line in lines) {
+            var cleaned = line.replace(" ", "").replace(">", "")
+            // Strip CAN ISO-TP multi-frame sequence prefix like "0:", "1:", "2:"
+            if (cleaned.length >= 2 && cleaned[1] == ':' && cleaned[0].isDigit()) {
+                cleaned = cleaned.substring(2)
+            }
+            val headerIdx = cleaned.indexOf("4902")
+            if (headerIdx >= 0) {
+                sawHeader = true
+                // Skip "4902" + message count byte ("01")
+                val after = cleaned.substring(headerIdx + 4)
+                val payload = if (after.length >= 2) after.substring(2) else after
+                hexBuilder.append(payload)
+            } else if (sawHeader && cleaned.all { it in '0'..'9' || it in 'A'..'F' }) {
+                hexBuilder.append(cleaned)
+            }
+        }
+
+        val hex = hexBuilder.toString()
+        if (hex.length < 34) return null // Need at least 17 bytes (34 hex chars)
+
+        val ascii = StringBuilder()
+        var i = 0
+        while (i + 2 <= hex.length) {
+            val byteVal = hex.substring(i, i + 2).toIntOrNull(16)
+            i += 2
+            if (byteVal == null || byteVal == 0) continue
+            val ch = byteVal.toChar()
+            if (ch in 'A'..'Z' || ch in '0'..'9') {
+                ascii.append(ch)
+            }
+        }
+
+        val result = ascii.toString()
+        // ISO 3779 VINs are 17 chars (excluding I, O, Q in modern vehicles)
+        return if (result.length >= 17) result.substring(0, 17) else null
+    }
+
+    /** Lightweight ISO 3779 decoder for model year hint from 10th VIN character. */
+    fun decodeModelYearFromVin(vin: String): Int? {
+        if (vin.length < 10) return null
+        return when (vin[9].uppercaseChar()) {
+            'A' -> 2010
+            'B' -> 2011
+            'C' -> 2012
+            'D' -> 2013
+            'E' -> 2014
+            'F' -> 2015
+            'G' -> 2016
+            'H' -> 2017
+            'J' -> 2018
+            'K' -> 2019
+            'L' -> 2020
+            'M' -> 2021
+            'N' -> 2022
+            'P' -> 2023
+            'R' -> 2024
+            'S' -> 2025
+            'T' -> 2026
+            'V' -> 2027
+            'W' -> 1998
+            'X' -> 1999
+            'Y' -> 2000
+            '1' -> 2001
+            '2' -> 2002
+            '3' -> 2003
+            '4' -> 2004
+            '5' -> 2005
+            '6' -> 2006
+            '7' -> 2007
+            '8' -> 2008
+            '9' -> 2009
+            else -> null
+        }
+    }
+
     /** Applies a parsed Mode 01 response to an existing [EngineTelemetry] snapshot. */
     fun applyPidResponse(
         pid: String,
@@ -250,6 +339,8 @@ object ObdProtocol {
             "OBD", "ELM", "VGATE", "VEEPEAK", "KONNWEI", "BLUEDRIVER",
             "CARISTA", "FIXD", "SCAN", "ICAR", "V-LINK", "VLINK",
             "TORQUE", "AUTEL", "ANSEL", "FOXWELL", "LAUNCH", "ECU",
+            "HERO", "HONDA", "YAMAHA", "ROYAL", "KTM", "BAJAJ",
+            "TVS", "SUZUKI", "APRILIA", "DUCATI", "BMW", "BIKE", "MOTO",
         )
         return keywords.any { upper.contains(it) }
     }

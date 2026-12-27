@@ -39,12 +39,19 @@ class TripRepository(private val tripDao: TripDao) {
         fuelType: String,
         estimatedCost: Double,
         isSimulation: Boolean,
+        vehicleId: Long = 0L,
+        vehicleName: String = "",
         points: List<GeoPoint>,
     ): Long {
         val durationHours = ((endTimeMs - startTimeMs).coerceAtLeast(1000L)) / 3_600_000.0
         val avgSpeed = if (durationHours > 0.0) (distanceKm / durationHours).toInt().coerceIn(0, 350) else 0
         val dateLabel = SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date(startTimeMs))
-        val title = if (isSimulation) "Sim Drive · $dateLabel" else "Drive · $dateLabel"
+        val prefix = when {
+            isSimulation -> "Sim Drive"
+            vehicleName.isNotBlank() -> vehicleName
+            else -> "Drive"
+        }
+        val title = "$prefix · $dateLabel"
 
         val tripId = tripDao.insertTrip(
             TripEntity(
@@ -60,6 +67,8 @@ class TripRepository(private val tripDao: TripDao) {
                 fuelType = fuelType,
                 estimatedCost = estimatedCost,
                 isSimulation = isSimulation,
+                vehicleId = vehicleId,
+                vehicleName = vehicleName,
             )
         )
 

@@ -1,11 +1,17 @@
 package com.example.data.model
 
+import java.text.NumberFormat
 import java.util.Locale
 
 enum class DisplayMode(val label: String) {
     ANALOG("Analog"),
     DIGITAL("Digital"),
     HYBRID("Hybrid"),
+}
+
+enum class VehicleCategory(val label: String, val shortLabel: String) {
+    CAR("Car / SUV", "Car"),
+    TWO_WHEELER("Two-Wheeler", "Bike / Scooter"),
 }
 
 enum class SpeedUnit(val label: String) {
@@ -54,26 +60,32 @@ enum class FuelType(
     val label: String,
     val stoichAfr: Float,
     val densityGramsPerLiter: Float,
+    val isDieselFamily: Boolean = false,
 ) {
-    GASOLINE("Gasoline", 14.7f, 745f),
+    GASOLINE("Petrol", 14.7f, 745f),
     E10("E10", 14.1f, 755f),
-    DIESEL("Diesel", 14.5f, 832f),
+    E20("E20", 13.7f, 759f),
+    XP95("XP95", 14.6f, 748f),
+    XP100("XP100", 14.5f, 752f),
+    DIESEL("Diesel", 14.5f, 832f, isDieselFamily = true),
+    HSD("HSD", 14.5f, 835f, isDieselFamily = true),
+    XTRAMILE("XTRAMILE", 14.5f, 834f, isDieselFamily = true),
     E85("E85", 9.8f, 785f),
 }
 
 enum class EconomyUnit(val label: String) {
+    KM_PER_L("km/L"),
     L_PER_100KM("L/100km"),
     MPG_US("MPG US"),
-    MPG_UK("MPG UK"),
-    KM_PER_L("km/L");
+    MPG_UK("MPG UK");
 
     fun formatFromLPer100km(lPer100: Float?): String {
         if (lPer100 == null || lPer100 <= 0.01f || lPer100.isNaN() || lPer100.isInfinite()) return "—"
         val value = when (this) {
             L_PER_100KM -> lPer100.coerceAtMost(99.9f)
-            MPG_US -> (235.214583f / lPer100).coerceAtMost(99.9f)
-            MPG_UK -> (282.480936f / lPer100).coerceAtMost(99.9f)
-            KM_PER_L -> (100f / lPer100).coerceAtMost(99.9f)
+            MPG_US -> (235.214583f / lPer100).coerceAtMost(199.9f)
+            MPG_UK -> (282.480936f / lPer100).coerceAtMost(199.9f)
+            KM_PER_L -> (100f / lPer100).coerceAtMost(150.0f)
         }
         return String.format(Locale.US, "%.1f", value)
     }
@@ -91,7 +103,7 @@ enum class EconomyUnit(val label: String) {
         return when (this) {
             MPG_US -> String.format(Locale.US, "%.2f g/h", lph * 0.264172f)
             MPG_UK -> String.format(Locale.US, "%.2f g/h", lph * 0.219969f)
-            else -> String.format(Locale.US, "%.1f L/h", lph)
+            else -> String.format(Locale.US, "%.2f L/h", lph)
         }
     }
 
@@ -101,6 +113,20 @@ enum class EconomyUnit(val label: String) {
         MPG_UK -> "MPG UK"
         KM_PER_L -> "km/L"
     }
+}
+
+object CurrencyFormatter {
+    private val inrLocale = Locale("en", "IN")
+
+    fun formatRupee(amount: Double, decimals: Int = 2): String {
+        val formatter = NumberFormat.getNumberInstance(inrLocale).apply {
+            minimumFractionDigits = decimals
+            maximumFractionDigits = decimals
+        }
+        return "₹${formatter.format(amount)}"
+    }
+
+    fun formatRupeePerLiter(price: Float): String = formatRupee(price.toDouble(), decimals = 2) + " / L"
 }
 
 enum class ThemeMode(val label: String) {
@@ -165,6 +191,7 @@ data class FuelEconomySnapshot(
     val sessionFuelLiters: Double = 0.0,
     val sessionDistanceKm: Double = 0.0,
     val estimatedCost: Double = 0.0,
+    val estimatedRangeKm: Int? = null,
     val isIdleMode: Boolean = false,
     val usingSpeedDensityFallback: Boolean = false,
 )
@@ -242,10 +269,14 @@ data class AppPreferences(
     val speedUnit: SpeedUnit = SpeedUnit.KMH,
     val tempUnit: TempUnit = TempUnit.CELSIUS,
     val pressureUnit: PressureUnit = PressureUnit.KPA,
-    val fuelType: FuelType = FuelType.GASOLINE,
-    val economyUnit: EconomyUnit = EconomyUnit.L_PER_100KM,
+    val fuelType: FuelType = FuelType.E20,
+    val economyUnit: EconomyUnit = EconomyUnit.KM_PER_L,
     val engineDisplacementL: Float = 2.0f,
-    val fuelPricePerLiter: Float = 1.65f,
+    val tankCapacityL: Float = 50f,
+    val volumetricEfficiencyPct: Int = 82,
+    val fuelTrimFactor: Float = 1.0f,
+    val fuelPricePerLiter: Float = 102.0f,
+    val activeVehicleId: Long = 0L,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val redlineRpm: Int = 6500,
     val shiftLightRpm: Int = 5800,

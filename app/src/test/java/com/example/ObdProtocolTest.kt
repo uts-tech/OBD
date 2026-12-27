@@ -59,4 +59,13 @@ class ObdProtocolTest {
         assertNull(ObdProtocol.parseSpeedKmh("UNABLE TO CONNECT"))
         assertTrue(ObdProtocol.parseDtcResponse("NO DATA").isEmpty())
     }
+
+    @Test
+    fun parseVinResponse_decodesCanMultiFrameVin() {
+        val raw = "014\r0: 49 02 01 31 48 47\r1: 43 4D 38 32 36 33 33\r2: 41 30 30 34 33 35 32\r>"
+        assertEquals("1HGCM82633A004352", ObdProtocol.parseVinResponse(raw))
+        assertEquals(2003, ObdProtocol.decodeModelYearFromVin("1HGCM82633A004352"))
+        assertEquals(2024, ObdProtocol.decodeModelYearFromVin("1FA6P8CF5R5100001"))
+        assertNull(ObdProtocol.parseVinResponse("NO DATA"))
+    }
 }

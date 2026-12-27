@@ -148,7 +148,15 @@ fun DigitalRpmHeroCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                for (mark in 0..8 step 2) {
+                val maxK = (maxRpm / 1000).coerceAtLeast(4)
+                val stepK = when {
+                    maxK >= 14 -> 4
+                    maxK >= 10 -> 2
+                    else -> 2
+                }
+                val marks = (0..maxK step stepK).toMutableList()
+                if (marks.lastOrNull() != maxK) marks.add(maxK)
+                marks.forEach { mark ->
                     Text(
                         text = "${mark}k",
                         style = MaterialTheme.typography.labelSmall,

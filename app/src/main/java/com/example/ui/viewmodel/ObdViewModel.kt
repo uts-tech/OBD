@@ -1,11 +1,22 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiAssessmentUiState
+import com.example.data.ai.AiChatMessage
+import com.example.data.ai.AiChatUiState
+import com.example.data.ai.EngineAiAssistant
+import com.example.data.ai.EngineAlert
+import com.example.data.ai.EngineAnomalyMonitor
 import com.example.data.db.ApexDatabase
+import com.example.data.db.FuelUpEntity
+import com.example.data.db.FuelUpRepository
 import com.example.data.db.TripEntity
 import com.example.data.db.TripRepository
+import com.example.data.db.VehicleEntity
+import com.example.data.db.VehicleRepository
 import com.example.data.location.LocationTracker
 import com.example.data.model.ActiveTripState
 import com.example.data.model.AppPreferences
@@ -25,15 +36,25 @@ import com.example.data.model.TelemetryHistory
 import com.example.data.model.TempUnit
 import com.example.data.model.TerminalEntry
 import com.example.data.model.ThemeMode
+import com.example.data.model.VehicleCategory
 import com.example.data.obd.FuelEconomyCalculator
+import com.example.data.obd.FuelLogCalculator
+import com.example.data.obd.FuelUpComputedMetrics
 import com.example.data.obd.ObdBluetoothManager
+import com.example.data.obd.ObdProtocol
+import com.example.data.obd.VehicleFuelSummary
 import com.example.data.preferences.PreferencesRepository
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.content
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -41,10 +62,14 @@ import kotlinx.coroutines.launch
 
 class ObdViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val database = ApexDatabase.getInstance(application.applicationContext)
     private val prefsRepository = PreferencesRepository(application.applicationContext)
     private val btManager = ObdBluetoothManager(application.applicationContext)
     private val locationTracker = LocationTracker(application.applicationContext)
-    private val tripRepository = TripRepository(ApexDatabase.getInstance(application.applicationContext).tripDao())
+    private val tripRepository = TripRepository(database.tripDao())
+    private val vehicleRepository = VehicleRepository(database.vehicleDao())
+    private val fuelUpRepository = FuelUpRepository(database.fuelUpDao())
+    private val aiAssistant = EngineAiAssistant()
 
     val preferences: StateFlow<AppPreferences> = prefsRepository.preferences
         .stateIn(
@@ -59,6 +84,7 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
     val discoveredDevices: StateFlow<List<BluetoothDeviceItem>> = btManager.discoveredDevices
     val isScanning: StateFlow<Boolean> = btManager.isScanning
     val terminalLog: StateFlow<List<TerminalEntry>> = btManager.terminalLog
+    val detectedVin: StateFlow<String?> = btManager.detectedVin
 
     val savedTrips: StateFlow<List<TripEntity>> = tripRepository.allTrips
         .stateIn(
@@ -66,6 +92,108 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = emptyList(),
         )
+
+    val vehicles: StateFlow<List<VehicleEntity>> = vehicleRepository.allVehicles
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    val activeVehicle: StateFlow<VehicleEntity?> = combine(vehicles, preferences) { list, prefs ->
+        list.firstOrNull { it.id == prefs.activeVehicleId }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = null,
+    )
+
+    val allFuelUps: StateFlow<List<FuelUpEntity>> = fuelUpRepository.allFuelUps
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    private val _selectedFuelVehicleId = MutableStateFlow<Long?>(null)
+    val selectedFuelVehicleId: StateFlow<Long?> = _selectedFuelVehicleId.asStateFlow()
+
+    private val _selectedTripVehicleId = MutableStateFlow<Long?>(null)
+    val selectedTripVehicleId: StateFlow<Long?> = _selectedTripVehicleId.asStateFlow()
+
+    val fuelLogData: StateFlow<Pair<List<FuelUpComputedMetrics>, VehicleFuelSummary>> =
+        combine(allFuelUps, _selectedFuelVehicleId) { entries, filterId ->
+            if (filterId != null) {
+                FuelLogCalculator.computePerVehicle(entries.filter { it.vehicleId == filterId })
+            } else {
+                // Compute averages strictly per vehicle, then merge rows newest-first and aggregate summaries
+                val grouped = entries.groupBy { it.vehicleId }
+                val allComputed = mutableListOf<FuelUpComputedMetrics>()
+                var totalLiters = 0.0
+                var totalCost = 0.0
+                var totalDist = 0.0
+                var weightedDistForAvg = 0.0
+                var weightedLitersForAvg = 0.0
+                var weightedCostForAvg = 0.0
+                grouped.values.forEach { vEntries ->
+                    val (metrics, summary) = FuelLogCalculator.computePerVehicle(vEntries)
+                    allComputed.addAll(metrics)
+                    totalLiters += summary.totalLiters
+                    totalCost += summary.totalCost
+                    totalDist += summary.totalDistanceKm
+                    if (summary.avgKmPerLiter != null && summary.totalDistanceKm > 0.0) {
+                        val measuredLiters = summary.totalDistanceKm / summary.avgKmPerLiter
+                        weightedDistForAvg += summary.totalDistanceKm
+                        weightedLitersForAvg += measuredLiters
+                        if (summary.avgCostPerKm != null) {
+                            weightedCostForAvg += summary.avgCostPerKm * summary.totalDistanceKm
+                        }
+                    }
+                }
+                val combinedAvgKmpl = if (weightedDistForAvg > 0.0 && weightedLitersForAvg > 0.0) {
+                    (weightedDistForAvg / weightedLitersForAvg).toFloat().coerceIn(0.5f, 150f)
+                } else null
+                val combinedAvgL100 = if (weightedDistForAvg > 0.0 && weightedLitersForAvg > 0.0) {
+                    ((weightedLitersForAvg / weightedDistForAvg) * 100.0).toFloat().coerceIn(0.5f, 99.9f)
+                } else null
+                val combinedCostKm = if (weightedDistForAvg > 0.0) weightedCostForAvg / weightedDistForAvg else null
+                val sortedAll = allComputed.sortedWith(
+                    compareByDescending<FuelUpComputedMetrics> { it.entry.timestampMs }
+                        .thenByDescending { it.entry.odometerKm }
+                )
+                val lastMeasured = sortedAll.firstOrNull { it.kmPerLiter != null }
+                sortedAll to VehicleFuelSummary(
+                    totalLiters = totalLiters,
+                    totalCost = totalCost,
+                    totalDistanceKm = totalDist,
+                    avgKmPerLiter = combinedAvgKmpl,
+                    avgLPer100km = combinedAvgL100,
+                    lastKmPerLiter = lastMeasured?.kmPerLiter,
+                    lastLPer100km = lastMeasured?.lPer100km,
+                    avgCostPerKm = combinedCostKm,
+                    fillCount = entries.size,
+                )
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList<FuelUpComputedMetrics>() to VehicleFuelSummary(),
+        )
+
+    val filteredTrips: StateFlow<List<TripEntity>> =
+        combine(savedTrips, _selectedTripVehicleId) { trips, filterId ->
+            if (filterId == null) trips else trips.filter { it.vehicleId == filterId }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    private val _vinStatusMessage = MutableStateFlow<String?>(null)
+    val vinStatusMessage: StateFlow<String?> = _vinStatusMessage.asStateFlow()
+
+    private val _isReadingVin = MutableStateFlow(false)
+    val isReadingVin: StateFlow<Boolean> = _isReadingVin.asStateFlow()
 
     private val _peaks = MutableStateFlow(PeakTelemetry())
     val peaks: StateFlow<PeakTelemetry> = _peaks.asStateFlow()
@@ -93,6 +221,38 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _dtcCodes = MutableStateFlow<List<DtcCode>>(emptyList())
     val dtcCodes: StateFlow<List<DtcCode>> = _dtcCodes.asStateFlow()
+
+    val engineAlerts: StateFlow<List<EngineAlert>> = combine(
+        telemetry,
+        history,
+        dtcCodes,
+        activeVehicle,
+        preferences,
+    ) { snap, hist, dtcs, vehicle, prefs ->
+        EngineAnomalyMonitor.evaluate(
+            telemetry = snap,
+            history = hist,
+            dtcCodes = dtcs,
+            activeVehicle = vehicle,
+            preferences = prefs,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = emptyList(),
+    )
+
+    private val _aiAssessmentState = MutableStateFlow<AiAssessmentUiState>(AiAssessmentUiState.Idle)
+    val aiAssessmentState: StateFlow<AiAssessmentUiState> = _aiAssessmentState.asStateFlow()
+
+    private val _aiChatMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
+    val aiChatMessages: StateFlow<List<AiChatMessage>> = _aiChatMessages.asStateFlow()
+
+    private val _aiChatState = MutableStateFlow<AiChatUiState>(AiChatUiState.Idle)
+    val aiChatState: StateFlow<AiChatUiState> = _aiChatState.asStateFlow()
+
+    private val aiChatHistory = mutableListOf<Content>()
+    private var nextAiMessageId = 1L
 
     private val _isBusyDiagnostics = MutableStateFlow(false)
     val isBusyDiagnostics: StateFlow<Boolean> = _isBusyDiagnostics.asStateFlow()
@@ -122,6 +282,33 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
         refreshBluetoothState()
         refreshLocationPermission()
 
+        // Keep simulation profile synced with active vehicle category (car vs two-wheeler)
+        viewModelScope.launch {
+            activeVehicle.collect { vehicle ->
+                val isTwoWheeler = vehicle?.category == VehicleCategory.TWO_WHEELER.name
+                btManager.setTwoWheelerSimulation(isTwoWheeler)
+            }
+        }
+
+        // Auto-match and activate a saved Vehicle Profile when a real VIN is detected
+        viewModelScope.launch {
+            btManager.detectedVin.collect { vin ->
+                if (vin.isNullOrBlank()) return@collect
+                val matched = vehicleRepository.findByVin(vin)
+                if (matched != null) {
+                    selectVehicle(matched)
+                    _vinStatusMessage.value = "Auto-matched profile: ${matched.name}"
+                } else {
+                    val year = ObdProtocol.decodeModelYearFromVin(vin)
+                    _vinStatusMessage.value = if (year != null) {
+                        "VIN detected ($year model) — save as a vehicle profile below."
+                    } else {
+                        "VIN detected — save as a vehicle profile below."
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             btManager.telemetry.collect { snap ->
                 if (!snap.hasData) {
@@ -137,10 +324,21 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
                 lastTelemetrySampleMs = now
 
                 val prefs = preferences.value
+                val vehicle = activeVehicle.value
+                val effectiveFuelType = vehicle?.let {
+                    runCatching { FuelType.valueOf(it.fuelType) }.getOrDefault(prefs.fuelType)
+                } ?: prefs.fuelType
+                val effectiveDisplacement = vehicle?.engineDisplacementL ?: prefs.engineDisplacementL
+                val effectiveTankL = vehicle?.tankCapacityL ?: prefs.tankCapacityL
+                val effectiveVe = (vehicle?.volumetricEfficiencyPct ?: prefs.volumetricEfficiencyPct) / 100f
+                val effectiveTrim = vehicle?.fuelTrimFactor ?: prefs.fuelTrimFactor
+
                 val fuelComp = FuelEconomyCalculator.compute(
                     telemetry = snap,
-                    fuelType = prefs.fuelType,
-                    engineDisplacementL = prefs.engineDisplacementL,
+                    fuelType = effectiveFuelType,
+                    engineDisplacementL = effectiveDisplacement,
+                    volumetricEfficiency = effectiveVe,
+                    fuelTrimFactor = effectiveTrim,
                 )
 
                 val obdDistDeltaKm = if (deltaSec > 0.0 && (snap.speedKmh ?: 0) > 0) {
@@ -154,12 +352,17 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
                     0.0
                 }
 
-                // Update session fuel economy integrator
                 val prevFuel = _fuelEconomy.value
                 val isSim = connectionState.value is ConnectionState.Simulation
                 val newSessionFuel = prevFuel.sessionFuelLiters + fuelDeltaLiters
                 val newSessionDist = prevFuel.sessionDistanceKm + obdDistDeltaKm
                 val newSessionAvg = FuelEconomyCalculator.computeAverageLPer100km(newSessionFuel, newSessionDist)
+                val rangeBasis = newSessionAvg ?: fuelComp?.instantLPer100km
+                val estRange = FuelEconomyCalculator.estimateRangeKm(
+                    tankCapacityL = effectiveTankL,
+                    fuelLevelPct = snap.fuelLevelPct,
+                    avgLPer100km = rangeBasis,
+                )
 
                 _fuelEconomy.value = FuelEconomySnapshot(
                     fuelFlowLph = fuelComp?.fuelFlowLph,
@@ -168,11 +371,11 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
                     sessionFuelLiters = newSessionFuel,
                     sessionDistanceKm = newSessionDist,
                     estimatedCost = newSessionFuel * prefs.fuelPricePerLiter,
+                    estimatedRangeKm = estRange,
                     isIdleMode = fuelComp?.isIdleMode ?: ((snap.speedKmh ?: 0) < 3),
                     usingSpeedDensityFallback = fuelComp?.usedSpeedDensityFallback ?: false,
                 )
 
-                // Advance simulated vehicle route when Safety Simulation Mode is running
                 if (isSim && deltaSec > 0.0) {
                     simDistanceMeters += obdDistDeltaKm * 1000.0
                     val (simLat, simLon) = FuelEconomyCalculator.simulatedRoutePoint(simDistanceMeters)
@@ -193,7 +396,6 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Update active trip totals from OBD2 fuel integrator
                 if (_activeTrip.value.isRecording) {
                     _activeTrip.update { t ->
                         val nextFuel = t.fuelUsedLiters + fuelDeltaLiters
@@ -214,7 +416,6 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Peaks
                 _peaks.update { p ->
                     val v = snap.batteryVoltage
                     p.copy(
@@ -230,7 +431,6 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                // Rolling sparkline history
                 _history.update { h ->
                     val maxLen = 42
                     h.copy(
@@ -322,6 +522,86 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Vehicle Profile & VIN Management ---
+
+    fun selectVehicle(vehicle: VehicleEntity) {
+        viewModelScope.launch {
+            val ft = runCatching { FuelType.valueOf(vehicle.fuelType) }.getOrDefault(FuelType.E20)
+            prefsRepository.applyVehicleCalibration(
+                vehicleId = vehicle.id,
+                fuelType = ft,
+                displacementL = vehicle.engineDisplacementL,
+                tankCapacityL = vehicle.tankCapacityL,
+                vePct = vehicle.volumetricEfficiencyPct,
+                fuelTrim = vehicle.fuelTrimFactor,
+                redlineRpm = vehicle.redlineRpm,
+                shiftLightRpm = vehicle.shiftLightRpm,
+            )
+            btManager.setTwoWheelerSimulation(vehicle.category == VehicleCategory.TWO_WHEELER.name)
+            _vinStatusMessage.value = "Active vehicle: ${vehicle.name}"
+        }
+    }
+
+    // --- Fuel-Up Log & Per-Vehicle Filters ---
+
+    fun setFuelLogVehicleFilter(vehicleId: Long?) {
+        _selectedFuelVehicleId.value = vehicleId
+    }
+
+    fun setTripVehicleFilter(vehicleId: Long?) {
+        _selectedTripVehicleId.value = vehicleId
+    }
+
+    fun saveFuelUp(entry: FuelUpEntity) {
+        viewModelScope.launch {
+            fuelUpRepository.saveFuelUp(entry)
+        }
+    }
+
+    fun deleteFuelUp(id: Long) {
+        viewModelScope.launch {
+            fuelUpRepository.deleteFuelUp(id)
+        }
+    }
+
+    fun saveVehicleProfile(vehicle: VehicleEntity, activateAfterSave: Boolean = true) {
+        viewModelScope.launch {
+            val id = vehicleRepository.saveVehicle(vehicle)
+            if (activateAfterSave) {
+                val saved = vehicle.copy(id = id)
+                selectVehicle(saved)
+            }
+        }
+    }
+
+    fun deleteVehicleProfile(vehicleId: Long) {
+        viewModelScope.launch {
+            vehicleRepository.deleteVehicle(vehicleId)
+            if (preferences.value.activeVehicleId == vehicleId) {
+                prefsRepository.setActiveVehicleId(0L)
+            }
+        }
+    }
+
+    fun readVinFromScanner(onResult: ((String?) -> Unit)? = null) {
+        viewModelScope.launch {
+            _isReadingVin.value = true
+            val vin = btManager.readVin()
+            _isReadingVin.value = false
+            _vinStatusMessage.value = if (vin != null) {
+                val year = ObdProtocol.decodeModelYearFromVin(vin)
+                if (year != null) "VIN read: $vin ($year)" else "VIN read: $vin"
+            } else if (connectionState.value is ConnectionState.Disconnected) {
+                "Connect an OBD2 scanner to read VIN (Mode 09 PID 02)."
+            } else {
+                "Vehicle ECU did not return a VIN for Mode 0902."
+            }
+            onResult?.invoke(vin)
+        }
+    }
+
+    // --- Trip Recording ---
+
     fun startTripRecording() {
         if (_activeTrip.value.isRecording) return
         _selectedTripId.value = null
@@ -360,6 +640,9 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
         if (!hasMeaningfulData) return
 
         val prefs = preferences.value
+        val activeV = activeVehicle.value
+        val vId = activeV?.id ?: 0L
+        val vName = activeV?.name ?: ""
         viewModelScope.launch {
             val savedId = tripRepository.saveCompletedTrip(
                 startTimeMs = snapshot.startTimeMs,
@@ -372,6 +655,8 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
                 fuelType = prefs.fuelType.label,
                 estimatedCost = snapshot.estimatedCost,
                 isSimulation = tripStartedWithSimulation || connectionState.value is ConnectionState.Simulation,
+                vehicleId = vId,
+                vehicleName = vName,
                 points = snapshot.points,
             )
             selectSavedTrip(savedId)
@@ -401,6 +686,8 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Bluetooth & Simulation ---
+
     fun startDiscovery() {
         refreshBluetoothState()
         btManager.startDiscovery()
@@ -421,6 +708,7 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
         btManager.disconnect()
         _history.value = TelemetryHistory()
         _fuelEconomy.value = FuelEconomySnapshot()
+        _vinStatusMessage.value = null
         lastTelemetrySampleMs = 0L
     }
 
@@ -430,7 +718,8 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
             _fuelEconomy.value = FuelEconomySnapshot()
             simDistanceMeters = 0.0
             lastTelemetrySampleMs = 0L
-            btManager.startBenchSimulation()
+            val isBike = activeVehicle.value?.category == VehicleCategory.TWO_WHEELER.name
+            btManager.startBenchSimulation(twoWheeler = isBike)
         } else {
             if (_activeTrip.value.isRecording && tripStartedWithSimulation) {
                 stopAndSaveTrip()
@@ -448,6 +737,8 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(sessionFuelLiters = 0.0, sessionDistanceKm = 0.0, avgLPer100km = null, estimatedCost = 0.0)
         }
     }
+
+    // --- Preferences ---
 
     fun setDisplayMode(mode: DisplayMode) {
         viewModelScope.launch { prefsRepository.setDisplayMode(mode) }
@@ -477,6 +768,18 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepository.setEngineDisplacementL(liters) }
     }
 
+    fun setTankCapacityL(liters: Float) {
+        viewModelScope.launch { prefsRepository.setTankCapacityL(liters) }
+    }
+
+    fun setVolumetricEfficiencyPct(pct: Int) {
+        viewModelScope.launch { prefsRepository.setVolumetricEfficiencyPct(pct) }
+    }
+
+    fun setFuelTrimFactor(factor: Float) {
+        viewModelScope.launch { prefsRepository.setFuelTrimFactor(factor) }
+    }
+
     fun setFuelPricePerLiter(price: Float) {
         viewModelScope.launch { prefsRepository.setFuelPricePerLiter(price) }
     }
@@ -496,6 +799,8 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
     fun setKeepScreenOn(enabled: Boolean) {
         viewModelScope.launch { prefsRepository.setKeepScreenOn(enabled) }
     }
+
+    // --- Diagnostics ---
 
     fun readDtcs() {
         viewModelScope.launch {
@@ -538,6 +843,133 @@ class ObdViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearTerminal() {
         btManager.clearTerminal()
+    }
+
+    // --- AI Engine Diagnostics & Reasoning ---
+
+    private fun buildCurrentTelemetryContext(): String {
+        return EngineAnomalyMonitor.buildTelemetryContext(
+            connectionState = connectionState.value,
+            telemetry = telemetry.value,
+            history = history.value,
+            fuelEconomy = fuelEconomy.value,
+            dtcCodes = dtcCodes.value,
+            activeVehicle = activeVehicle.value,
+            preferences = preferences.value,
+            alerts = engineAlerts.value,
+        )
+    }
+
+    fun analyzeEngineWithAi(focusAlert: EngineAlert? = null) {
+        if (_aiAssessmentState.value is AiAssessmentUiState.Loading) return
+        viewModelScope.launch {
+            _aiAssessmentState.value = AiAssessmentUiState.Loading
+            try {
+                val context = buildCurrentTelemetryContext()
+                val assessment = aiAssistant.analyzeTelemetry(
+                    telemetryContext = context,
+                    focusAlert = focusAlert,
+                )
+                _aiAssessmentState.value = AiAssessmentUiState.Success(assessment)
+            } catch (e: TimeoutCancellationException) {
+                Log.e("ObdViewModel", "AI engine analysis timed out", e)
+                _aiAssessmentState.value = AiAssessmentUiState.Error(
+                    "Analysis timed out. Check your connection and try again."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ObdViewModel", "AI engine analysis failed", e)
+                _aiAssessmentState.value = AiAssessmentUiState.Error(
+                    e.localizedMessage ?: "Unable to analyze engine telemetry."
+                )
+            }
+        }
+    }
+
+    fun sendAiQuestion(rawQuestion: String) {
+        val question = rawQuestion.trim()
+        if (question.isEmpty()) return
+        if (_aiChatState.value is AiChatUiState.Loading || _aiChatState.value is AiChatUiState.Streaming) return
+
+        val userMsgId = nextAiMessageId++
+        val assistantMsgId = nextAiMessageId++
+        _aiChatMessages.update {
+            it + AiChatMessage(id = userMsgId, isUser = true, text = question)
+        }
+        _aiChatState.value = AiChatUiState.Loading
+
+        viewModelScope.launch {
+            try {
+                val context = buildCurrentTelemetryContext()
+                var messageInserted = false
+                val replyText = aiAssistant.sendChatMessageStream(
+                    history = aiChatHistory.toList(),
+                    telemetryContext = context,
+                    userQuestion = question,
+                    onDelta = { accumulated ->
+                        _aiChatState.value = AiChatUiState.Streaming
+                        _aiChatMessages.update { list ->
+                            if (!messageInserted) {
+                                messageInserted = true
+                                list + AiChatMessage(
+                                    id = assistantMsgId,
+                                    isUser = false,
+                                    text = accumulated,
+                                    isStreaming = true,
+                                )
+                            } else {
+                                list.map { msg ->
+                                    if (msg.id == assistantMsgId) {
+                                        msg.copy(text = accumulated, isStreaming = true)
+                                    } else {
+                                        msg
+                                    }
+                                }
+                            }
+                        }
+                    },
+                )
+                if (replyText.isNotBlank()) {
+                    aiChatHistory.add(content("user") { text(question) })
+                    aiChatHistory.add(content("model") { text(replyText) })
+                    if (aiChatHistory.size > 12) {
+                        aiChatHistory.removeAt(0)
+                        aiChatHistory.removeAt(0)
+                    }
+                    _aiChatMessages.update { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(text = replyText, isStreaming = false) else msg
+                        }
+                    }
+                    _aiChatState.value = AiChatUiState.Idle
+                } else {
+                    _aiChatState.value = AiChatUiState.Error("AI Engineer returned an empty response.")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("ObdViewModel", "AI chat timed out", e)
+                _aiChatMessages.update { list -> list.filterNot { it.id == assistantMsgId } }
+                _aiChatState.value = AiChatUiState.Error("Response timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ObdViewModel", "AI chat failed", e)
+                _aiChatMessages.update { list -> list.filterNot { it.id == assistantMsgId } }
+                _aiChatState.value = AiChatUiState.Error(
+                    e.localizedMessage ?: "Failed to reach AI Engineer."
+                )
+            }
+        }
+    }
+
+    fun clearAiChat() {
+        aiChatHistory.clear()
+        _aiChatMessages.value = emptyList()
+        _aiChatState.value = AiChatUiState.Idle
+    }
+
+    fun clearAiAssessment() {
+        _aiAssessmentState.value = AiAssessmentUiState.Idle
     }
 
     override fun onCleared() {

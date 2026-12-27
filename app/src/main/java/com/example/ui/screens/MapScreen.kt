@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -8,10 +15,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,20 +34,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.LocationOff
-import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,47 +70,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.BuildConfig
 import com.example.R
 import com.example.data.db.TripEntity
+import com.example.data.db.VehicleEntity
 import com.example.data.model.ActiveTripState
 import com.example.data.model.AppPreferences
 import com.example.data.model.ConnectionState
+import com.example.data.model.CurrencyFormatter
 import com.example.data.model.FuelEconomySnapshot
 import com.example.data.model.GeoPoint
+import com.example.data.model.VehicleCategory
 import com.example.ui.components.CockpitCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SimulationSafetyBanner
 import com.example.ui.theme.LocalCockpitColors
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.android.gms.maps.model.MapStyleOptions
-import com.google.maps.android.compose.GoogleMap
-import com.google.maps.android.compose.MapProperties
-import com.google.maps.android.compose.MapUiSettings
-import com.google.maps.android.compose.Marker
-import com.google.maps.android.compose.MarkerState
-import com.google.maps.android.compose.Polyline
-import com.google.maps.android.compose.rememberCameraPositionState
+import java.io.File
 import java.util.Locale
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint as OsmGeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
 
 @Composable
 fun MapScreen(
@@ -106,6 +113,8 @@ fun MapScreen(
     fuelEconomy: FuelEconomySnapshot,
     activeTrip: ActiveTripState,
     currentLocation: GeoPoint?,
+    vehicles: List<VehicleEntity>,
+    selectedVehicleId: Long?,
     savedTrips: List<TripEntity>,
     selectedTripId: Long?,
     selectedTripPoints: List<GeoPoint>,
@@ -113,6 +122,7 @@ fun MapScreen(
     hasLocationPermission: Boolean,
     requiredLocationPermissions: Array<String>,
     onRefreshLocationPermission: () -> Unit,
+    onSelectVehicleFilter: (Long?) -> Unit,
     onStartTrip: () -> Unit,
     onStopTrip: () -> Unit,
     onSelectTrip: (Long?) -> Unit,
@@ -123,11 +133,7 @@ fun MapScreen(
     val palette = LocalCockpitColors.current
     var followCamera by remember { mutableStateOf(true) }
     var pendingDeleteTrip by remember { mutableStateOf<TripEntity?>(null) }
-
-    val hasMapsApiKey = remember {
-        BuildConfig.MAPS_API_KEY.isNotBlank() &&
-            BuildConfig.MAPS_API_KEY != "MY_MAPS_API_KEY"
-    }
+    val vehicleMap = remember(vehicles) { vehicles.associateBy { it.id } }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -193,13 +199,11 @@ fun MapScreen(
                         SimulationSafetyBanner(onStopSimulation = onStopSimulation)
                     }
                     MapPanelContainer(
-                        hasMapsApiKey = hasMapsApiKey,
                         displayedPoints = displayedPoints,
                         currentLocation = currentLocation,
                         followCamera = followCamera,
                         onToggleFollow = { followCamera = !followCamera },
                         isDark = palette.isDark,
-                        hasLocationPermission = hasLocationPermission,
                         activeTrip = activeTrip,
                         selectedTrip = selectedTrip,
                         fuelEconomy = fuelEconomy,
@@ -210,6 +214,10 @@ fun MapScreen(
                     )
                 }
                 TripsSideList(
+                    vehicles = vehicles,
+                    vehicleMap = vehicleMap,
+                    selectedVehicleId = selectedVehicleId,
+                    onSelectVehicleFilter = onSelectVehicleFilter,
                     savedTrips = savedTrips,
                     selectedTripId = selectedTripId,
                     hasLocationPermission = hasLocationPermission,
@@ -242,13 +250,11 @@ fun MapScreen(
                 }
                 item {
                     MapPanelContainer(
-                        hasMapsApiKey = hasMapsApiKey,
                         displayedPoints = displayedPoints,
                         currentLocation = currentLocation,
                         followCamera = followCamera,
                         onToggleFollow = { followCamera = !followCamera },
                         isDark = palette.isDark,
-                        hasLocationPermission = hasLocationPermission,
                         activeTrip = activeTrip,
                         selectedTrip = selectedTrip,
                         fuelEconomy = fuelEconomy,
@@ -271,12 +277,22 @@ fun MapScreen(
                         } else null,
                     )
                 }
+                if (vehicles.isNotEmpty()) {
+                    item {
+                        TripVehicleFilterBar(
+                            vehicles = vehicles,
+                            selectedVehicleId = selectedVehicleId,
+                            onSelectVehicleFilter = onSelectVehicleFilter,
+                        )
+                    }
+                }
                 if (savedTrips.isEmpty()) {
                     item { EmptyTripsCard() }
                 } else {
                     items(savedTrips, key = { it.id }) { trip ->
                         TripHistoryCard(
                             trip = trip,
+                            isBike = vehicleMap[trip.vehicleId]?.category == VehicleCategory.TWO_WHEELER.name,
                             isSelected = trip.id == selectedTripId,
                             preferences = preferences,
                             onClick = { onSelectTrip(if (trip.id == selectedTripId) null else trip.id) },
@@ -321,7 +337,7 @@ private fun MapHeaderRow(
             val subtitle = if (activeTrip.isRecording) {
                 "Recording · ${formatDuration(activeTrip.elapsedSeconds)}"
             } else {
-                "Google Maps GPS & Live Economy"
+                "OpenStreetMap GPS & Live Economy"
             }
             Text(
                 text = subtitle,
@@ -364,13 +380,11 @@ private fun MapHeaderRow(
 
 @Composable
 private fun MapPanelContainer(
-    hasMapsApiKey: Boolean,
     displayedPoints: List<GeoPoint>,
     currentLocation: GeoPoint?,
     followCamera: Boolean,
     onToggleFollow: () -> Unit,
     isDark: Boolean,
-    hasLocationPermission: Boolean,
     activeTrip: ActiveTripState,
     selectedTrip: TripEntity?,
     fuelEconomy: FuelEconomySnapshot,
@@ -379,6 +393,151 @@ private fun MapPanelContainer(
 ) {
     val palette = LocalCockpitColors.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasAutoZoomedToFix by remember { mutableStateOf(false) }
+
+    val mapView = remember(context) {
+        configureOsmdroid(context)
+        MapView(context).apply {
+            setTileSource(TileSourceFactory.MAPNIK)
+            setMultiTouchControls(true)
+            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+            minZoomLevel = 3.0
+            maxZoomLevel = 19.0
+            isTilesScaledToDpi = true
+            val defaultIndia = OsmGeoPoint(20.5937, 78.9629)
+            controller.setZoom(5.0)
+            controller.setCenter(defaultIndia)
+        }
+    }
+
+    val darkTileFilter = remember {
+        val invert = ColorMatrix(
+            floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        )
+        val desaturate = ColorMatrix().apply { setSaturation(0.32f) }
+        val dim = ColorMatrix().apply { setScale(0.86f, 0.88f, 0.94f, 1f) }
+        invert.postConcat(desaturate)
+        invert.postConcat(dim)
+        ColorMatrixColorFilter(invert)
+    }
+
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            mapView.onResume()
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView.onPause()
+            mapView.onDetach()
+        }
+    }
+
+    // Apply dark cockpit styling to map tiles when dark theme is active
+    LaunchedEffect(mapView, isDark) {
+        mapView.overlayManager.tilesOverlay.setColorFilter(if (isDark) darkTileFilter else null)
+        mapView.invalidate()
+    }
+
+    // Update route polyline and markers whenever points or vehicle position change
+    LaunchedEffect(mapView, displayedPoints, currentLocation, selectedTrip, palette) {
+        mapView.overlays.clear()
+        val geoPoints = displayedPoints.map { OsmGeoPoint(it.latitude, it.longitude) }
+        if (geoPoints.size >= 2) {
+            val polyline = Polyline(mapView).apply {
+                setPoints(geoPoints)
+                outlinePaint.color = palette.accentCyan.toArgb()
+                outlinePaint.strokeWidth = 10f
+                outlinePaint.strokeCap = Paint.Cap.ROUND
+                outlinePaint.strokeJoin = Paint.Join.ROUND
+                outlinePaint.isAntiAlias = true
+            }
+            mapView.overlays.add(polyline)
+
+            val startMarker = Marker(mapView).apply {
+                position = geoPoints.first()
+                title = "Start"
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                icon = createCircleMarkerDrawable(
+                    context = context,
+                    fillColor = palette.okEmerald.toArgb(),
+                    strokeColor = android.graphics.Color.WHITE,
+                    diameterDp = 14,
+                    halo = false,
+                )
+            }
+            mapView.overlays.add(startMarker)
+
+            val isSaved = selectedTrip != null
+            val endMarker = Marker(mapView).apply {
+                position = geoPoints.last()
+                title = if (isSaved) "Finish" else "Vehicle"
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                icon = createCircleMarkerDrawable(
+                    context = context,
+                    fillColor = if (isSaved) palette.dangerCrimson.toArgb() else palette.accentCyan.toArgb(),
+                    strokeColor = android.graphics.Color.WHITE,
+                    diameterDp = if (isSaved) 15 else 16,
+                    halo = !isSaved,
+                )
+            }
+            mapView.overlays.add(endMarker)
+        } else if (currentLocation != null) {
+            val vehicleMarker = Marker(mapView).apply {
+                position = OsmGeoPoint(currentLocation.latitude, currentLocation.longitude)
+                title = "Vehicle"
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                icon = createCircleMarkerDrawable(
+                    context = context,
+                    fillColor = palette.accentCyan.toArgb(),
+                    strokeColor = android.graphics.Color.WHITE,
+                    diameterDp = 16,
+                    halo = true,
+                )
+            }
+            mapView.overlays.add(vehicleMarker)
+        }
+        mapView.invalidate()
+    }
+
+    // Follow active vehicle when enabled
+    LaunchedEffect(mapView, currentLocation, followCamera, selectedTrip) {
+        if (followCamera && selectedTrip == null && currentLocation != null) {
+            val target = OsmGeoPoint(currentLocation.latitude, currentLocation.longitude)
+            if (!hasAutoZoomedToFix) {
+                hasAutoZoomedToFix = true
+                mapView.controller.animateTo(target, 15.5, 450L)
+            } else {
+                mapView.controller.animateTo(target)
+            }
+        }
+    }
+
+    // Frame full route when inspecting a saved trip
+    LaunchedEffect(mapView, selectedTrip?.id, displayedPoints.size) {
+        if (selectedTrip != null && displayedPoints.size >= 2) {
+            val geoPoints = displayedPoints.map { OsmGeoPoint(it.latitude, it.longitude) }
+            mapView.post {
+                runCatching {
+                    val bounds = BoundingBox.fromGeoPoints(geoPoints)
+                    mapView.zoomToBoundingBox(bounds, true, 90)
+                }
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -386,150 +545,79 @@ private fun MapPanelContainer(
             .background(palette.dialFace)
             .border(1.dp, palette.border, RoundedCornerShape(18.dp)),
     ) {
-        if (hasMapsApiKey) {
-            val defaultCenter = LatLng(37.8014, -122.4310)
-            val initialPos = currentLocation?.let { LatLng(it.latitude, it.longitude) }
-                ?: displayedPoints.lastOrNull()?.let { LatLng(it.latitude, it.longitude) }
-                ?: defaultCenter
-            val cameraPositionState = rememberCameraPositionState {
-                position = CameraPosition.fromLatLngZoom(initialPos, 14.5f)
-            }
-            val darkStyle = remember(context, isDark) {
-                if (isDark) {
-                    runCatching { MapStyleOptions.loadRawResourceStyle(context, R.raw.map_style_dark) }.getOrNull()
-                } else {
-                    null
-                }
-            }
+        AndroidView(
+            factory = { mapView },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("osm_map_view"),
+        )
 
-            // Follow active vehicle when enabled
-            LaunchedEffect(currentLocation, followCamera, selectedTrip) {
-                if (followCamera && selectedTrip == null && currentLocation != null) {
-                    cameraPositionState.animate(
-                        CameraUpdateFactory.newLatLng(LatLng(currentLocation.latitude, currentLocation.longitude)),
-                        durationMs = 450,
-                    )
-                }
-            }
-
-            // Frame full route when inspecting a saved trip
-            LaunchedEffect(selectedTrip?.id, displayedPoints.size) {
-                if (selectedTrip != null && displayedPoints.size >= 2) {
-                    val builder = LatLngBounds.builder()
-                    displayedPoints.forEach { builder.include(LatLng(it.latitude, it.longitude)) }
-                    runCatching {
-                        cameraPositionState.animate(CameraUpdateFactory.newLatLngBounds(builder.build(), 90))
-                    }
-                }
-            }
-
-            GoogleMap(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("google_map_view"),
-                cameraPositionState = cameraPositionState,
-                properties = MapProperties(
-                    isMyLocationEnabled = hasLocationPermission && displayedPoints.isEmpty(),
-                    mapStyleOptions = darkStyle,
-                ),
-                uiSettings = MapUiSettings(
-                    zoomControlsEnabled = false,
-                    myLocationButtonEnabled = false,
-                    compassEnabled = true,
-                    mapToolbarEnabled = false,
-                ),
-            ) {
-                if (displayedPoints.size >= 2) {
-                    Polyline(
-                        points = displayedPoints.map { LatLng(it.latitude, it.longitude) },
-                        color = palette.accentCyan,
-                        width = 10f,
-                    )
-                    val first = displayedPoints.first()
-                    Marker(
-                        state = MarkerState(position = LatLng(first.latitude, first.longitude)),
-                        title = "Start",
-                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN),
-                    )
-                    val last = displayedPoints.last()
-                    Marker(
-                        state = MarkerState(position = LatLng(last.latitude, last.longitude)),
-                        title = if (selectedTrip != null) "Finish" else "Vehicle",
-                        icon = BitmapDescriptorFactory.defaultMarker(
-                            if (selectedTrip != null) BitmapDescriptorFactory.HUE_RED else BitmapDescriptorFactory.HUE_AZURE
-                        ),
-                    )
-                } else if (currentLocation != null) {
-                    Marker(
-                        state = MarkerState(position = LatLng(currentLocation.latitude, currentLocation.longitude)),
-                        title = "Vehicle",
-                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
-                    )
-                }
-            }
-        } else {
-            // Clean vector route canvas fallback when MAPS_API_KEY is not configured yet
-            RouteCanvasFallback(
-                points = displayedPoints,
-                currentLocation = currentLocation,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("route_canvas_fallback"),
-            )
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = palette.panelSurface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, palette.warningAmber.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .padding(end = 56.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Map,
-                        contentDescription = null,
-                        tint = palette.warningAmber,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.map_key_notice_body),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        // Camera follow toggle button
-        Surface(
-            onClick = onToggleFollow,
-            shape = CircleShape,
-            color = palette.panelSurface.copy(alpha = 0.9f),
-            border = BorderStroke(1.dp, if (followCamera) palette.accentCyan else palette.border),
+        // Follow camera & zoom controls
+        Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(10.dp)
-                .size(48.dp)
-                .testTag("follow_camera_button"),
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.MyLocation,
-                    contentDescription = stringResource(R.string.cd_follow_camera),
-                    tint = if (followCamera) palette.accentCyan else palette.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
+            Surface(
+                onClick = onToggleFollow,
+                shape = CircleShape,
+                color = palette.panelSurface.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, if (followCamera) palette.accentCyan else palette.border),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("follow_camera_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = stringResource(R.string.cd_follow_camera),
+                        tint = if (followCamera) palette.accentCyan else palette.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Surface(
+                onClick = { mapView.controller.zoomIn() },
+                shape = CircleShape,
+                color = palette.panelSurface.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("zoom_in_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = stringResource(R.string.cd_zoom_in),
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Surface(
+                onClick = { mapView.controller.zoomOut() },
+                shape = CircleShape,
+                color = palette.panelSurface.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("zoom_out_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Remove,
+                        contentDescription = stringResource(R.string.cd_zoom_out),
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
 
-        // Floating HUD overlay with live / selected-trip fuel economy telemetry
+        // Bottom HUD overlay with attribution pill above
         val distKm = when {
             activeTrip.isRecording -> activeTrip.distanceKm
             selectedTrip != null -> selectedTrip.distanceKm
@@ -558,110 +646,112 @@ private fun MapPanelContainer(
             else -> "INST ${preferences.economyUnit.shortLabel()}"
         }
 
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = palette.panelSurface.copy(alpha = 0.92f),
-            border = BorderStroke(1.dp, palette.border),
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = palette.panelSurface.copy(alpha = 0.8f),
+                border = BorderStroke(0.5.dp, palette.border.copy(alpha = 0.6f)),
             ) {
-                MapHudStat(instantLabel, instantText, palette.accentCyan)
-                MapHudStat(
-                    "DISTANCE",
-                    String.format(
-                        Locale.US,
-                        "%.2f %s",
-                        preferences.speedUnit.convertDistanceFromKm(distKm),
-                        preferences.speedUnit.distanceLabel(),
-                    ),
-                    palette.textPrimary,
+                Text(
+                    text = stringResource(R.string.map_osm_attribution),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
-                MapHudStat(
-                    "FUEL USED",
-                    preferences.economyUnit.formatVolumeFromLiters(fuelL),
-                    palette.warningAmber,
-                )
-                MapHudStat(
-                    "AVG ${preferences.economyUnit.shortLabel()}",
-                    preferences.economyUnit.formatFromLPer100km(avgL100),
-                    palette.okEmerald,
-                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.panelSurface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    MapHudStat(instantLabel, instantText, palette.accentCyan)
+                    MapHudStat(
+                        "DISTANCE",
+                        String.format(
+                            Locale.US,
+                            "%.2f %s",
+                            preferences.speedUnit.convertDistanceFromKm(distKm),
+                            preferences.speedUnit.distanceLabel(),
+                        ),
+                        palette.textPrimary,
+                    )
+                    MapHudStat(
+                        "FUEL USED",
+                        preferences.economyUnit.formatVolumeFromLiters(fuelL),
+                        palette.warningAmber,
+                    )
+                    MapHudStat(
+                        "AVG ${preferences.economyUnit.shortLabel()}",
+                        preferences.economyUnit.formatFromLPer100km(avgL100),
+                        palette.okEmerald,
+                    )
+                }
             }
         }
     }
 }
 
-@Composable
-private fun RouteCanvasFallback(
-    points: List<GeoPoint>,
-    currentLocation: GeoPoint?,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalCockpitColors.current
-    Canvas(modifier = modifier) {
-        // Subtle technical coordinate grid
-        val step = 48.dp.toPx()
-        var x = 0f
-        while (x < size.width) {
-            drawLine(palette.border.copy(alpha = 0.28f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-            x += step
-        }
-        var y = 0f
-        while (y < size.height) {
-            drawLine(palette.border.copy(alpha = 0.28f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-            y += step
-        }
+private fun configureOsmdroid(context: Context) {
+    val appCtx = context.applicationContext
+    val config = Configuration.getInstance()
+    config.userAgentValue = "ApexOBD/1.0 (${appCtx.packageName})"
+    val baseDir = File(appCtx.cacheDir, "osmdroid").apply { mkdirs() }
+    val tileDir = File(baseDir, "tiles").apply { mkdirs() }
+    config.osmdroidBasePath = baseDir
+    config.osmdroidTileCache = tileDir
+}
 
-        val allPts = if (points.isNotEmpty()) points else listOfNotNull(currentLocation)
-        if (allPts.isEmpty()) return@Canvas
+private fun createCircleMarkerDrawable(
+    context: Context,
+    fillColor: Int,
+    strokeColor: Int,
+    diameterDp: Int,
+    halo: Boolean,
+): Drawable {
+    val density = context.resources.displayMetrics.density
+    val corePx = (diameterDp * density).toInt().coerceAtLeast(16)
+    val strokePx = (2.5f * density).toInt().coerceAtLeast(3)
 
-        val minLat = allPts.minOf { it.latitude }
-        val maxLat = allPts.maxOf { it.latitude }
-        val minLon = allPts.minOf { it.longitude }
-        val maxLon = allPts.maxOf { it.longitude }
-        val latRange = (maxLat - minLat).coerceAtLeast(0.002)
-        val lonRange = (maxLon - minLon).coerceAtLeast(0.002)
-        val pad = 52.dp.toPx()
-        val drawW = (size.width - pad * 2).coerceAtLeast(10f)
-        val drawH = (size.height - pad * 2.6f).coerceAtLeast(10f)
+    val core = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(fillColor)
+        setStroke(strokePx, strokeColor)
+        setSize(corePx, corePx)
+    }
 
-        fun toOffset(p: GeoPoint): Offset {
-            val nx = ((p.longitude - minLon) / lonRange).toFloat()
-            val ny = 1f - ((p.latitude - minLat) / latRange).toFloat()
-            return Offset(pad + nx * drawW, pad + 18.dp.toPx() + ny * drawH)
-        }
+    if (!halo) return core
 
-        if (allPts.size >= 2) {
-            val path = Path()
-            allPts.forEachIndexed { idx, p ->
-                val o = toOffset(p)
-                if (idx == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
-            }
-            drawPath(
-                path = path,
-                color = palette.accentCyan.copy(alpha = 0.3f),
-                style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-            drawPath(
-                path = path,
-                color = palette.accentCyan,
-                style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-            drawCircle(color = palette.okEmerald, radius = 9f, center = toOffset(allPts.first()))
-            drawCircle(color = palette.dangerCrimson, radius = 10f, center = toOffset(allPts.last()))
-        } else {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(color = palette.accentCyan.copy(alpha = 0.2f), radius = 34f, center = center)
-            drawCircle(color = palette.accentCyan, radius = 10f, center = center)
-        }
+    val haloPx = ((diameterDp + 14) * density).toInt().coerceAtLeast(corePx + 14)
+    val haloColor = android.graphics.Color.argb(
+        72,
+        android.graphics.Color.red(fillColor),
+        android.graphics.Color.green(fillColor),
+        android.graphics.Color.blue(fillColor),
+    )
+    val outer = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(haloColor)
+        setSize(haloPx, haloPx)
+    }
+
+    return LayerDrawable(arrayOf(outer, core)).apply {
+        val inset = (haloPx - corePx) / 2
+        setLayerInset(1, inset, inset, inset, inset)
+        setBounds(0, 0, haloPx, haloPx)
     }
 }
 
@@ -680,7 +770,48 @@ private fun MapHudStat(label: String, value: String, valueColor: Color) {
 }
 
 @Composable
+private fun TripVehicleFilterBar(
+    vehicles: List<VehicleEntity>,
+    selectedVehicleId: Long?,
+    onSelectVehicleFilter: (Long?) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(
+            selected = selectedVehicleId == null,
+            onClick = { onSelectVehicleFilter(null) },
+            label = { Text("All Vehicles", maxLines = 1) },
+            modifier = Modifier.testTag("trip_filter_all"),
+        )
+        vehicles.forEach { vehicle ->
+            val isBike = vehicle.category == VehicleCategory.TWO_WHEELER.name
+            FilterChip(
+                selected = selectedVehicleId == vehicle.id,
+                onClick = { onSelectVehicleFilter(vehicle.id) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isBike) Icons.Rounded.TwoWheeler else Icons.Rounded.DirectionsCar,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                label = { Text(vehicle.name, maxLines = 1) },
+                modifier = Modifier.testTag("trip_filter_${vehicle.id}"),
+            )
+        }
+    }
+}
+
+@Composable
 private fun TripsSideList(
+    vehicles: List<VehicleEntity>,
+    vehicleMap: Map<Long, VehicleEntity>,
+    selectedVehicleId: Long?,
+    onSelectVehicleFilter: (Long?) -> Unit,
     savedTrips: List<TripEntity>,
     selectedTripId: Long?,
     hasLocationPermission: Boolean,
@@ -701,12 +832,22 @@ private fun TripsSideList(
         item {
             SectionHeader(title = stringResource(R.string.map_recorded_trips), icon = Icons.Rounded.Route)
         }
+        if (vehicles.isNotEmpty()) {
+            item {
+                TripVehicleFilterBar(
+                    vehicles = vehicles,
+                    selectedVehicleId = selectedVehicleId,
+                    onSelectVehicleFilter = onSelectVehicleFilter,
+                )
+            }
+        }
         if (savedTrips.isEmpty()) {
             item { EmptyTripsCard() }
         } else {
             items(savedTrips, key = { it.id }) { trip ->
                 TripHistoryCard(
                     trip = trip,
+                    isBike = vehicleMap[trip.vehicleId]?.category == VehicleCategory.TWO_WHEELER.name,
                     isSelected = trip.id == selectedTripId,
                     preferences = preferences,
                     onClick = { onSelectTrip(trip.id) },
@@ -790,6 +931,7 @@ private fun EmptyTripsCard() {
 @Composable
 private fun TripHistoryCard(
     trip: TripEntity,
+    isBike: Boolean,
     isSelected: Boolean,
     preferences: AppPreferences,
     onClick: () -> Unit,
@@ -814,6 +956,13 @@ private fun TripHistoryCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Icon(
+                    imageVector = if (isBike) Icons.Rounded.TwoWheeler else Icons.Rounded.DirectionsCar,
+                    contentDescription = null,
+                    tint = palette.accentCyan,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -825,6 +974,7 @@ private fun TripHistoryCard(
                             color = palette.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         if (trip.isSimulation) {
                             Box(
@@ -842,7 +992,7 @@ private fun TripHistoryCard(
                         }
                     }
                     Text(
-                        text = "${formatDuration(durationSec)} · ${trip.fuelType} · Est. ${String.format(Locale.US, "$%.2f", trip.estimatedCost)}",
+                        text = "${formatDuration(durationSec)} · ${trip.fuelType} · Est. ${CurrencyFormatter.formatRupee(trip.estimatedCost)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                     )

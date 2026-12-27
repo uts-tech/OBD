@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -42,10 +43,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,21 +66,40 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.ai.AiAssessmentUiState
+import com.example.data.ai.AiChatMessage
+import com.example.data.ai.AiChatUiState
+import com.example.data.ai.AlertSeverity
+import com.example.data.ai.EngineAlert
+import com.example.data.model.AppPreferences
 import com.example.data.model.ConnectionState
 import com.example.data.model.DtcCode
 import com.example.data.model.DtcSeverity
 import com.example.data.model.EngineTelemetry
+import com.example.data.model.TelemetryHistory
 import com.example.data.model.TerminalEntry
 import com.example.ui.components.CockpitCard
 import com.example.ui.components.SimulationSafetyBanner
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalCockpitColors
 
+enum class DiagnosticsSection {
+    FAULT_CODES,
+    AI_ENGINEER,
+}
+
 @Composable
 fun DiagnosticsScreen(
     connectionState: ConnectionState,
     telemetry: EngineTelemetry,
+    history: TelemetryHistory,
+    preferences: AppPreferences,
     dtcCodes: List<DtcCode>,
+    engineAlerts: List<EngineAlert>,
+    aiAssessmentState: AiAssessmentUiState,
+    aiChatMessages: List<AiChatMessage>,
+    aiChatState: AiChatUiState,
+    openAiTabToken: Int,
     isBusy: Boolean,
     statusMessage: String?,
     terminalLog: List<TerminalEntry>,
@@ -83,6 +107,9 @@ fun DiagnosticsScreen(
     onClearDtcs: () -> Unit,
     onSendCommand: (String) -> Unit,
     onClearTerminal: () -> Unit,
+    onAnalyzeEngine: (EngineAlert?) -> Unit,
+    onSendAiQuestion: (String) -> Unit,
+    onClearAiChat: () -> Unit,
     onStopSimulation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -90,6 +117,13 @@ fun DiagnosticsScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var terminalExpanded by remember { mutableStateOf(false) }
     var commandInput by remember { mutableStateOf("") }
+    var activeSection by remember { mutableStateOf(DiagnosticsSection.FAULT_CODES) }
+
+    LaunchedEffect(openAiTabToken) {
+        if (openAiTabToken > 0) {
+            activeSection = DiagnosticsSection.AI_ENGINEER
+        }
+    }
 
     val isLinkActive = connectionState is ConnectionState.Connected || connectionState is ConnectionState.Simulation
 
@@ -133,7 +167,7 @@ fun DiagnosticsScreen(
                     color = palette.textPrimary,
                 )
                 Text(
-                    text = "Mode 03 / Mode 04 Fault Scanner & ELM327 Console",
+                    text = "Fault Scanner, AI Engine Reasoning & ELM327 Console",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
@@ -142,6 +176,103 @@ fun DiagnosticsScreen(
 
         if (connectionState is ConnectionState.Simulation) {
             item { SimulationSafetyBanner(onStopSimulation = onStopSimulation) }
+        }
+
+        // Section switcher: Fault Codes | AI Engineer
+        item {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = activeSection == DiagnosticsSection.FAULT_CODES,
+                    onClick = { activeSection = DiagnosticsSection.FAULT_CODES },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    modifier = Modifier.testTag("diag_tab_faults"),
+                ) {
+                    Text(stringResource(R.string.diag_tab_fault_codes), maxLines = 1)
+                }
+                SegmentedButton(
+                    selected = activeSection == DiagnosticsSection.AI_ENGINEER,
+                    onClick = { activeSection = DiagnosticsSection.AI_ENGINEER },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("diag_tab_ai"),
+                ) {
+                    val label = if (engineAlerts.isNotEmpty()) {
+                        "${stringResource(R.string.diag_tab_ai_engineer)} (${engineAlerts.size})"
+                    } else {
+                        stringResource(R.string.diag_tab_ai_engineer)
+                    }
+                    Text(label, maxLines = 1)
+                }
+            }
+        }
+
+        if (activeSection == DiagnosticsSection.AI_ENGINEER) {
+            item {
+                AiEngineerPanel(
+                    telemetry = telemetry,
+                    history = history,
+                    preferences = preferences,
+                    alerts = engineAlerts,
+                    assessmentState = aiAssessmentState,
+                    chatMessages = aiChatMessages,
+                    chatState = aiChatState,
+                    onAnalyzeEngine = onAnalyzeEngine,
+                    onSendQuestion = onSendAiQuestion,
+                    onClearChat = onClearAiChat,
+                )
+            }
+        } else {
+        // Active anomaly quick banner
+        if (engineAlerts.isNotEmpty()) {
+            val topAlert = engineAlerts.first()
+            val alertColor = if (topAlert.severity == AlertSeverity.CRITICAL) palette.dangerCrimson else palette.warningAmber
+            item {
+                CockpitCard(borderColor = alertColor.copy(alpha = 0.7f)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = alertColor,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${topAlert.title} · ${topAlert.reading}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = alertColor,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = topAlert.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                activeSection = DiagnosticsSection.AI_ENGINEER
+                                onAnalyzeEngine(topAlert)
+                            },
+                            modifier = Modifier.testTag("diag_ask_ai_button"),
+                        ) {
+                            Text("ASK AI")
+                        }
+                    }
+                }
+            }
         }
 
         // MIL / Check Engine status card
@@ -434,6 +565,7 @@ fun DiagnosticsScreen(
                     }
                 }
             }
+        }
         }
     }
 }

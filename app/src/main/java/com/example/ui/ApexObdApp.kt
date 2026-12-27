@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.LocalGasStation
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
@@ -35,6 +37,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,13 +57,21 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DiagnosticsScreen
+import com.example.ui.screens.FuelLogScreen
 import com.example.ui.screens.MapScreen
 import com.example.ui.screens.ScannerScreen
+import com.example.data.db.FuelUpEntity
+import com.example.data.db.TripEntity
+import com.example.data.db.VehicleEntity
 import com.example.ui.theme.LocalCockpitColors
+import com.example.ui.viewmodel.CloudSyncSummary
+import com.example.ui.viewmodel.CloudUiState
 import com.example.ui.viewmodel.ObdViewModel
+import com.example.ui.viewmodel.SyncActionState
 
 private const val ROUTE_DASHBOARD = "dashboard"
 private const val ROUTE_MAP = "map"
+private const val ROUTE_FUEL = "fuel"
 private const val ROUTE_DIAGNOSTICS = "diagnostics"
 private const val ROUTE_SCANNER = "scanner"
 
@@ -86,6 +99,13 @@ private val navItems = listOf(
         testTag = "nav_map",
     ),
     NavDestinationItem(
+        route = ROUTE_FUEL,
+        labelRes = R.string.nav_fuel,
+        selectedIcon = Icons.Rounded.LocalGasStation,
+        unselectedIcon = Icons.Outlined.LocalGasStation,
+        testTag = "nav_fuel",
+    ),
+    NavDestinationItem(
         route = ROUTE_DIAGNOSTICS,
         labelRes = R.string.nav_diagnostics,
         selectedIcon = Icons.Rounded.Build,
@@ -104,6 +124,11 @@ private val navItems = listOf(
 @Composable
 fun ApexObdApp(
     viewModel: ObdViewModel = viewModel(),
+    userDisplayName: String = "Driver",
+    cloudSummaryState: CloudUiState<CloudSyncSummary> = CloudUiState.Loading,
+    syncActionState: SyncActionState = SyncActionState.Idle,
+    onSyncNow: (List<VehicleEntity>, List<FuelUpEntity>, List<TripEntity>) -> Unit = { _, _, _ -> },
+    onSignOut: () -> Unit = {},
 ) {
     val palette = LocalCockpitColors.current
     val navController = rememberNavController()
@@ -115,8 +140,18 @@ fun ApexObdApp(
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val fuelEconomy by viewModel.fuelEconomy.collectAsStateWithLifecycle()
     val activeTrip by viewModel.activeTrip.collectAsStateWithLifecycle()
+    val vehicles by viewModel.vehicles.collectAsStateWithLifecycle()
+    val activeVehicle by viewModel.activeVehicle.collectAsStateWithLifecycle()
+    val detectedVin by viewModel.detectedVin.collectAsStateWithLifecycle()
+    val isReadingVin by viewModel.isReadingVin.collectAsStateWithLifecycle()
+    val vinStatusMessage by viewModel.vinStatusMessage.collectAsStateWithLifecycle()
     val currentLocation by viewModel.currentLocation.collectAsStateWithLifecycle()
+    val filteredTrips by viewModel.filteredTrips.collectAsStateWithLifecycle()
     val savedTrips by viewModel.savedTrips.collectAsStateWithLifecycle()
+    val allFuelUps by viewModel.allFuelUps.collectAsStateWithLifecycle()
+    val selectedTripVehicleId by viewModel.selectedTripVehicleId.collectAsStateWithLifecycle()
+    val selectedFuelVehicleId by viewModel.selectedFuelVehicleId.collectAsStateWithLifecycle()
+    val fuelLogData by viewModel.fuelLogData.collectAsStateWithLifecycle()
     val selectedTripId by viewModel.selectedTripId.collectAsStateWithLifecycle()
     val selectedTripPoints by viewModel.selectedTripPoints.collectAsStateWithLifecycle()
     val hasLocationPermission by viewModel.hasLocationPermission.collectAsStateWithLifecycle()
@@ -127,11 +162,16 @@ fun ApexObdApp(
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val terminalLog by viewModel.terminalLog.collectAsStateWithLifecycle()
     val dtcCodes by viewModel.dtcCodes.collectAsStateWithLifecycle()
+    val engineAlerts by viewModel.engineAlerts.collectAsStateWithLifecycle()
+    val aiAssessmentState by viewModel.aiAssessmentState.collectAsStateWithLifecycle()
+    val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
+    val aiChatState by viewModel.aiChatState.collectAsStateWithLifecycle()
     val isBusyDiag by viewModel.isBusyDiagnostics.collectAsStateWithLifecycle()
     val diagMessage by viewModel.diagnosticMessage.collectAsStateWithLifecycle()
     val hasBtPermission by viewModel.hasBtPermission.collectAsStateWithLifecycle()
     val isBtAvailable by viewModel.isBtAvailable.collectAsStateWithLifecycle()
     val isBtEnabled by viewModel.isBtEnabled.collectAsStateWithLifecycle()
+    var openAiTabToken by remember { mutableIntStateOf(0) }
 
     // Keep screen awake while mounted on dashboard when toggled on
     val context = LocalContext.current
@@ -257,6 +297,7 @@ fun ApexObdApp(
                                 telemetry = telemetry,
                                 fuelEconomy = fuelEconomy,
                                 activeTrip = activeTrip,
+                                activeVehicle = activeVehicle,
                                 peaks = peaks,
                                 history = history,
                                 preferences = preferences,
@@ -269,6 +310,12 @@ fun ApexObdApp(
                                 onStartSimulation = { viewModel.setBenchSimulationEnabled(true) },
                                 onStopSimulation = { viewModel.setBenchSimulationEnabled(false) },
                                 onResetPeaks = viewModel::resetPeaks,
+                                engineAlerts = engineAlerts,
+                                onAskAiAlert = { alert ->
+                                    openAiTabToken++
+                                    navigateTo(ROUTE_DIAGNOSTICS)
+                                    viewModel.analyzeEngineWithAi(alert)
+                                },
                             )
                         }
                         composable(ROUTE_MAP) {
@@ -277,13 +324,16 @@ fun ApexObdApp(
                                 fuelEconomy = fuelEconomy,
                                 activeTrip = activeTrip,
                                 currentLocation = currentLocation,
-                                savedTrips = savedTrips,
+                                vehicles = vehicles,
+                                selectedVehicleId = selectedTripVehicleId,
+                                savedTrips = filteredTrips,
                                 selectedTripId = selectedTripId,
                                 selectedTripPoints = selectedTripPoints,
                                 preferences = preferences,
                                 hasLocationPermission = hasLocationPermission,
                                 requiredLocationPermissions = viewModel.requiredLocationPermissions(),
                                 onRefreshLocationPermission = viewModel::refreshLocationPermission,
+                                onSelectVehicleFilter = viewModel::setTripVehicleFilter,
                                 onStartTrip = viewModel::startTripRecording,
                                 onStopTrip = viewModel::stopAndSaveTrip,
                                 onSelectTrip = viewModel::selectSavedTrip,
@@ -291,11 +341,31 @@ fun ApexObdApp(
                                 onStopSimulation = { viewModel.setBenchSimulationEnabled(false) },
                             )
                         }
+                        composable(ROUTE_FUEL) {
+                            FuelLogScreen(
+                                vehicles = vehicles,
+                                activeVehicle = activeVehicle,
+                                selectedVehicleId = selectedFuelVehicleId,
+                                entries = fuelLogData.first,
+                                summary = fuelLogData.second,
+                                preferences = preferences,
+                                onSelectVehicleFilter = viewModel::setFuelLogVehicleFilter,
+                                onSaveFuelUp = viewModel::saveFuelUp,
+                                onDeleteFuelUp = viewModel::deleteFuelUp,
+                            )
+                        }
                         composable(ROUTE_DIAGNOSTICS) {
                             DiagnosticsScreen(
                                 connectionState = connectionState,
                                 telemetry = telemetry,
+                                history = history,
+                                preferences = preferences,
                                 dtcCodes = dtcCodes,
+                                engineAlerts = engineAlerts,
+                                aiAssessmentState = aiAssessmentState,
+                                aiChatMessages = aiChatMessages,
+                                aiChatState = aiChatState,
+                                openAiTabToken = openAiTabToken,
                                 isBusy = isBusyDiag,
                                 statusMessage = diagMessage,
                                 terminalLog = terminalLog,
@@ -303,6 +373,9 @@ fun ApexObdApp(
                                 onClearDtcs = viewModel::clearDtcs,
                                 onSendCommand = viewModel::sendCustomCommand,
                                 onClearTerminal = viewModel::clearTerminal,
+                                onAnalyzeEngine = viewModel::analyzeEngineWithAi,
+                                onSendAiQuestion = viewModel::sendAiQuestion,
+                                onClearAiChat = viewModel::clearAiChat,
                                 onStopSimulation = { viewModel.setBenchSimulationEnabled(false) },
                             )
                         }
@@ -332,11 +405,28 @@ fun ApexObdApp(
                                 onFuelTypeChange = viewModel::setFuelType,
                                 onEconomyUnitChange = viewModel::setEconomyUnit,
                                 onDisplacementChange = viewModel::setEngineDisplacementL,
+                                onTankCapacityChange = viewModel::setTankCapacityL,
+                                onVolumetricEfficiencyChange = viewModel::setVolumetricEfficiencyPct,
+                                onFuelTrimChange = viewModel::setFuelTrimFactor,
                                 onFuelPriceChange = viewModel::setFuelPricePerLiter,
+                                vehicles = vehicles,
+                                activeVehicle = activeVehicle,
+                                detectedVin = detectedVin,
+                                isReadingVin = isReadingVin,
+                                vinStatusMessage = vinStatusMessage,
+                                onSelectVehicle = viewModel::selectVehicle,
+                                onSaveVehicle = { viewModel.saveVehicleProfile(it, activateAfterSave = true) },
+                                onDeleteVehicle = viewModel::deleteVehicleProfile,
+                                onReadVin = { cb -> viewModel.readVinFromScanner(cb) },
                                 onThemeModeChange = viewModel::setThemeMode,
                                 onRedlineChange = viewModel::setRedlineRpm,
                                 onShiftLightChange = viewModel::setShiftLightRpm,
                                 onKeepScreenOnChange = viewModel::setKeepScreenOn,
+                                userDisplayName = userDisplayName,
+                                cloudSummaryState = cloudSummaryState,
+                                syncActionState = syncActionState,
+                                onSyncNow = { onSyncNow(vehicles, allFuelUps, savedTrips) },
+                                onSignOut = onSignOut,
                             )
                         }
                     }

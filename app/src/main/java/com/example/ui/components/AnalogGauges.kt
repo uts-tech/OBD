@@ -175,16 +175,18 @@ fun AnalogTachometer(
                 drawLine(palette.warningAmber, pInner, pOuter, strokeWidth = dialRadius * 0.024f, cap = StrokeCap.Round)
             }
 
-            // Major & minor ticks + numerals (0..8)
-            val steps = maxRpm / 1000
-            val minorPerMajor = 4
+            // Major & minor ticks + numerals (auto-spaced for car 8k vs motorcycle 10k-16k scales)
+            val steps = (maxRpm / 1000).coerceAtLeast(4)
+            val labelEvery = if (steps > 10) 2 else 1
+            val minorPerMajor = if (steps > 10) 2 else 4
             val totalMinor = steps * minorPerMajor
-            labelPaint.textSize = dialRadius * 0.155f
+            labelPaint.textSize = if (steps > 10) dialRadius * 0.135f else dialRadius * 0.155f
             for (i in 0..totalMinor) {
                 val frac = i.toFloat() / totalMinor
                 val angleDeg = START_ANGLE + SWEEP_ANGLE * frac
                 val rad = (angleDeg * PI / 180.0).toFloat()
                 val isMajor = i % minorPerMajor == 0
+                val majorIndex = i / minorPerMajor
                 val rpmMark = frac * maxRpm
                 val color = when {
                     rpmMark >= redlineRpm -> palette.dangerCrimson
@@ -200,9 +202,9 @@ fun AnalogTachometer(
                     strokeWidth = if (isMajor) dialRadius * 0.022f else dialRadius * 0.01f,
                     cap = StrokeCap.Round,
                 )
-                if (isMajor) {
+                if (isMajor && majorIndex % labelEvery == 0) {
                     val labelR = innerR - dialRadius * 0.12f
-                    val num = (i / minorPerMajor).toString()
+                    val num = majorIndex.toString()
                     labelPaint.color = if (rpmMark >= redlineRpm) palette.dangerCrimson.toArgb() else palette.tickMajor.toArgb()
                     drawContext.canvas.nativeCanvas.drawText(
                         num,

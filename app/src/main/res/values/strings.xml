@@ -2,10 +2,11 @@
     <string name="app_name">ApexOBD</string>
 
     <!-- Navigation -->
-    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_dashboard">Dash</string>
     <string name="nav_map">Map</string>
-    <string name="nav_diagnostics">Diagnostics</string>
-    <string name="nav_scanner">Scanner</string>
+    <string name="nav_fuel">Fuel</string>
+    <string name="nav_diagnostics">Diag</string>
+    <string name="nav_scanner">Setup</string>
 
     <!-- Display Modes -->
     <string name="mode_analog">Analog</string>
@@ -50,10 +51,9 @@
     <string name="map_no_trips_title">No Trips Recorded Yet</string>
     <string name="map_no_trips_body">Tap Start Trip to record your GPS route, live fuel consumption, and average economy.</string>
     <string name="map_location_permission_title">Location Access for Route Map</string>
-    <string name="map_location_permission_body">Grant foreground location permission to display your vehicle on Google Maps and record GPS routes.</string>
+    <string name="map_location_permission_body">Grant foreground location permission to display your vehicle on OpenStreetMap and record GPS routes.</string>
     <string name="map_grant_location">Enable Location</string>
-    <string name="map_key_notice_title">Google Maps Key Not Set</string>
-    <string name="map_key_notice_body">Add MAPS_API_KEY in the AI Studio Secrets panel to show live street tiles. Route tracking and fuel logging still work here.</string>
+    <string name="map_osm_attribution">© OpenStreetMap</string>
     <string name="map_delete_trip_title">Delete Trip?</string>
     <string name="map_delete_trip_message">This permanently removes the saved route points and fuel consumption record.</string>
     <string name="map_delete_confirm">Delete</string>
@@ -70,6 +70,17 @@
     <string name="diag_no_codes_title">No Trouble Codes Stored</string>
     <string name="diag_no_codes_body">Connect an OBD2 scanner and tap Read DTCs to scan your vehicle\'s ECU for fault codes.</string>
     <string name="diag_raw_terminal">ELM327 Terminal</string>
+    <string name="diag_tab_fault_codes">Fault Codes</string>
+    <string name="diag_tab_ai_engineer">AI Engineer</string>
+
+    <!-- AI Engineer -->
+    <string name="ai_engineer_title">Apex AI Engineer</string>
+    <string name="ai_engineer_subtitle">Live AI reasoning over your engine readings, trends, fuel type, and fault codes.</string>
+    <string name="ai_run_diagnosis">Analyze Live Engine</string>
+    <string name="ai_analyzing_label">Analyzing telemetry…</string>
+    <string name="ai_chat_header">ASK ABOUT YOUR ENGINE</string>
+    <string name="ai_chat_empty_hint">Ask why coolant temperature is rising, check battery charging health, or verify whether a warning is safe to drive with.</string>
+    <string name="ai_input_placeholder">Ask about temp, RPM, load, DTC…</string>
 
     <!-- Scanner & Settings -->
     <string name="bt_permission_title">Bluetooth Access Required</string>
@@ -103,4 +114,15 @@
     <string name="cd_speedometer_gauge">Vehicle speedometer gauge</string>
     <string name="cd_connection_status">Scanner connection status</string>
     <string name="cd_follow_camera">Follow vehicle on map</string>
+    <string name="cd_zoom_in">Zoom in map</string>
+    <string name="cd_zoom_out">Zoom out map</string>
+    <string name="cd_send_ai_question">Send question to AI Engineer</string>
+
+    <!-- Auth & Cloud Backup -->
+    <string name="auth_subtitle">Live OBD2 telemetry, OpenStreetMap trips, fuel logging, and AI engine reasoning.</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="cloud_sync_title">Cloud Backup &amp; Account</string>
+    <string name="cloud_sync_now">Sync Now</string>
+    <string name="cloud_sign_out">Sign Out</string>
+    <string name="cd_cloud_account">Google cloud account</string>
 </resources>

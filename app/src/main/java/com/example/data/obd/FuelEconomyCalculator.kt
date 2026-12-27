@@ -12,13 +12,14 @@ import kotlin.math.sqrt
  * Pure automotive stoichiometry and distance calculator for real-time fuel economy.
  * Primary source: OBD2 Mass Air Flow (PID 0110).
  * Fallback: Speed-Density estimation from MAP (010B), Intake Air Temp (010F), RPM (010C),
- * and configured engine displacement.
+ * configured engine displacement, and volumetric efficiency.
+ * Supports per-vehicle fuel calibration trim factor (0.70 - 1.30).
  */
 object FuelEconomyCalculator {
 
     private const val R_SPECIFIC_AIR = 8.31446f // J/(mol*K)
     private const val AIR_MOLAR_MASS = 28.97f // g/mol
-    private const val DEFAULT_VOLUMETRIC_EFFICIENCY = 0.82f
+    const val DEFAULT_VOLUMETRIC_EFFICIENCY = 0.82f
     private const val EARTH_RADIUS_KM = 6371.0
 
     data class FuelComputation(
@@ -32,6 +33,8 @@ object FuelEconomyCalculator {
         telemetry: EngineTelemetry,
         fuelType: FuelType,
         engineDisplacementL: Float,
+        volumetricEfficiency: Float = DEFAULT_VOLUMETRIC_EFFICIENCY,
+        fuelTrimFactor: Float = 1.0f,
     ): FuelComputation? {
         val mafDirect = telemetry.mafGramsPerSec?.takeIf { it > 0.05f }
         val (mafGps, usedFallback) = if (mafDirect != null) {
@@ -42,12 +45,14 @@ object FuelEconomyCalculator {
                 mapKpa = telemetry.mapKpa,
                 intakeTempC = telemetry.intakeTempC,
                 displacementL = engineDisplacementL,
+                volumetricEfficiency = volumetricEfficiency.coerceIn(0.5f, 1.25f),
             ) ?: return null
             est to true
         }
 
-        // Liters/hour = (MAF[g/s] * 3600) / (AFR * fuelDensity[g/L])
-        val flowLph = (mafGps * 3600f) / (fuelType.stoichAfr * fuelType.densityGramsPerLiter)
+        // Liters/hour = (MAF[g/s] * 3600) / (AFR * fuelDensity[g/L]) * trimFactor
+        val rawFlowLph = (mafGps * 3600f) / (fuelType.stoichAfr * fuelType.densityGramsPerLiter)
+        val flowLph = rawFlowLph * fuelTrimFactor.coerceIn(0.70f, 1.30f)
         val speedKmh = telemetry.speedKmh ?: 0
         val isIdle = speedKmh < 3
         val instantLPer100 = if (!isIdle && flowLph >= 0f) {
@@ -73,16 +78,26 @@ object FuelEconomyCalculator {
     ): Float? {
         if (rpm == null || rpm <= 0 || mapKpa == null || mapKpa <= 0) return null
         val tempKelvin = ((intakeTempC ?: 25) + 273.15f).coerceAtLeast(220f)
-        // Ideal gas law: rho (g/L) = (P[kPa] * M_air[g/mol]) / (R * T[K])
         val airDensityGPerL = (mapKpa * AIR_MOLAR_MASS) / (R_SPECIFIC_AIR * tempKelvin)
-        // For a 4-stroke engine, 1 full intake cycle occurs every 2 revolutions (rpm / 120 cycles/s)
-        val airflowLPerSec = (rpm / 120f) * displacementL.coerceIn(0.6f, 8.0f) * volumetricEfficiency
+        val airflowLPerSec = (rpm / 120f) * displacementL.coerceIn(0.05f, 8.0f) * volumetricEfficiency
         return (airflowLPerSec * airDensityGPerL).coerceAtLeast(0.1f)
     }
 
     fun computeAverageLPer100km(fuelLiters: Double, distanceKm: Double): Float? {
         if (distanceKm < 0.02 || fuelLiters <= 0.0) return null
         return ((fuelLiters / distanceKm) * 100.0).toFloat().coerceIn(0.1f, 99.9f)
+    }
+
+    /** Estimates remaining driving range in km from tank capacity, live fuel level %, and avg L/100km. */
+    fun estimateRangeKm(
+        tankCapacityL: Float,
+        fuelLevelPct: Int?,
+        avgLPer100km: Float?,
+    ): Int? {
+        if (fuelLevelPct == null || fuelLevelPct <= 0 || tankCapacityL <= 1f) return null
+        val lPer100 = avgLPer100km?.takeIf { it > 0.5f } ?: return null
+        val remainingLiters = tankCapacityL * (fuelLevelPct.coerceIn(0, 100) / 100f)
+        return ((remainingLiters / lPer100) * 100f).toInt().coerceIn(0, 2500)
     }
 
     fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -104,7 +119,6 @@ object FuelEconomyCalculator {
         val centerLon = -122.4310
         val loopMeters = 4200.0
         val theta = ((distanceMeters % loopMeters) / loopMeters) * (2.0 * Math.PI)
-        // Figure-8 / coastal bend shape
         val latOffset = (0.0085 * sin(theta) + 0.0022 * sin(2.0 * theta))
         val lonOffset = (0.0135 * cos(theta) - 0.0025 * cos(3.0 * theta))
         return (centerLat + latOffset) to (centerLon + lonOffset)

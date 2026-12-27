@@ -387,3 +387,12 @@ fun SectionHeader(
         trailing?.invoke()
     }
 }
+
+fun tachometerMaxRpm(redlineRpm: Int): Int = when {
+    redlineRpm <= 7500 -> 8000
+    redlineRpm <= 9500 -> 10000
+    redlineRpm <= 11500 -> 12000
+    redlineRpm <= 13500 -> 14000
+    else -> 16000
+}
+

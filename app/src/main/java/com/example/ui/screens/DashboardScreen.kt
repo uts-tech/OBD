@@ -22,12 +22,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothSearching
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,9 +48,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.ai.AlertSeverity
+import com.example.data.ai.EngineAlert
+import com.example.data.db.VehicleEntity
 import com.example.data.model.ActiveTripState
 import com.example.data.model.AppPreferences
 import com.example.data.model.ConnectionState
+import com.example.data.model.CurrencyFormatter
 import com.example.data.model.DisplayMode
 import com.example.data.model.EngineTelemetry
 import com.example.data.model.FuelEconomySnapshot
@@ -56,6 +62,7 @@ import com.example.data.model.PeakTelemetry
 import com.example.data.model.SpeedUnit
 import com.example.data.model.TelemetryHistory
 import com.example.data.model.TempUnit
+import com.example.data.model.VehicleCategory
 import com.example.ui.components.AnalogMiniGauge
 import com.example.ui.components.AnalogSpeedometer
 import com.example.ui.components.AnalogTachometer
@@ -68,8 +75,10 @@ import com.example.ui.components.DisplayModeSelector
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShiftLightBar
 import com.example.ui.components.SimulationSafetyBanner
+import com.example.ui.components.tachometerMaxRpm
 import com.example.ui.theme.LocalCockpitColors
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun DashboardScreen(
@@ -77,6 +86,7 @@ fun DashboardScreen(
     telemetry: EngineTelemetry,
     fuelEconomy: FuelEconomySnapshot,
     activeTrip: ActiveTripState,
+    activeVehicle: VehicleEntity?,
     peaks: PeakTelemetry,
     history: TelemetryHistory,
     preferences: AppPreferences,
@@ -87,6 +97,8 @@ fun DashboardScreen(
     onStartSimulation: () -> Unit,
     onStopSimulation: () -> Unit,
     onResetPeaks: () -> Unit,
+    engineAlerts: List<EngineAlert> = emptyList(),
+    onAskAiAlert: (EngineAlert) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCockpitColors.current
@@ -99,6 +111,8 @@ fun DashboardScreen(
     val maxCoolantScale = if (preferences.tempUnit == TempUnit.CELSIUS) 130f else 265f
     val coolantWarn = if (preferences.tempUnit == TempUnit.CELSIUS) 102f else 215f
     val coolantDanger = if (preferences.tempUnit == TempUnit.CELSIUS) 112f else 234f
+    val tachMaxRpm = tachometerMaxRpm(preferences.redlineRpm)
+    val isTwoWheeler = activeVehicle?.category == VehicleCategory.TWO_WHEELER.name
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
@@ -126,7 +140,7 @@ fun DashboardScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val subtitle = when (connectionState) {
+                        val baseSubtitle = when (connectionState) {
                             is ConnectionState.Connected -> "${connectionState.deviceName} · ${connectionState.protocol}"
                             is ConnectionState.Simulation -> "Bench Simulation Active"
                             is ConnectionState.Connecting -> "Connecting to ${connectionState.deviceName}…"
@@ -134,13 +148,31 @@ fun DashboardScreen(
                             is ConnectionState.Error -> connectionState.message
                             ConnectionState.Disconnected -> "Live Engine Telemetry"
                         }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (connectionState is ConnectionState.Error) palette.dangerCrimson else palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val subtitle = if (activeVehicle != null && connectionState !is ConnectionState.Error) {
+                            "${activeVehicle.name} · $baseSubtitle"
+                        } else {
+                            baseSubtitle
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (activeVehicle != null) {
+                                Icon(
+                                    imageVector = if (isTwoWheeler) Icons.Rounded.TwoWheeler else Icons.Rounded.DirectionsCar,
+                                    contentDescription = null,
+                                    tint = palette.accentCyan,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (connectionState is ConnectionState.Error) palette.dangerCrimson else palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     ConnectionStatusPill(
                         state = connectionState,
@@ -186,6 +218,65 @@ fun DashboardScreen(
                 }
             }
 
+            // Live AI Engine Warning Banner when parameters spike or trend abnormally
+            val topWarning = engineAlerts.firstOrNull {
+                it.severity == AlertSeverity.CRITICAL || it.severity == AlertSeverity.WARNING
+            }
+            if (topWarning != null) {
+                item {
+                    val warnColor = if (topWarning.severity == AlertSeverity.CRITICAL) {
+                        palette.dangerCrimson
+                    } else {
+                        palette.warningAmber
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = warnColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, warnColor.copy(alpha = 0.78f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_ai_warning_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = warnColor,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${topWarning.title} · ${topWarning.reading}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = warnColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = topWarning.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(
+                                onClick = { onAskAiAlert(topWarning) },
+                                modifier = Modifier.testTag("dashboard_ask_ai_button"),
+                            ) {
+                                Text("ASK AI", color = warnColor, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Primary selectable Display Mode switcher: Analog | Digital | Hybrid
             item {
                 DisplayModeSelector(
@@ -216,6 +307,7 @@ fun DashboardScreen(
                             telemetry = telemetry,
                             peaks = peaks,
                             preferences = preferences,
+                            tachMaxRpm = tachMaxRpm,
                             displaySpeed = displaySpeed,
                             peakSpeed = peakSpeed,
                             maxSpeed = maxSpeed,
@@ -232,6 +324,7 @@ fun DashboardScreen(
                             peaks = peaks,
                             history = history,
                             preferences = preferences,
+                            tachMaxRpm = tachMaxRpm,
                             displaySpeed = displaySpeed,
                             peakSpeed = peakSpeed,
                             displayCoolant = displayCoolant,
@@ -247,6 +340,7 @@ fun DashboardScreen(
                             peaks = peaks,
                             history = history,
                             preferences = preferences,
+                            tachMaxRpm = tachMaxRpm,
                             displaySpeed = displaySpeed,
                             peakSpeed = peakSpeed,
                             displayCoolant = displayCoolant,
@@ -263,6 +357,7 @@ fun DashboardScreen(
                 LiveFuelEconomyCard(
                     fuelEconomy = fuelEconomy,
                     activeTrip = activeTrip,
+                    isTwoWheeler = isTwoWheeler,
                     preferences = preferences,
                     onOpenMap = onOpenMap,
                     onToggleTripRecording = onToggleTripRecording,
@@ -417,6 +512,7 @@ private fun AnalogClusterView(
     telemetry: EngineTelemetry,
     peaks: PeakTelemetry,
     preferences: AppPreferences,
+    tachMaxRpm: Int,
     displaySpeed: Int?,
     peakSpeed: Int,
     maxSpeed: Int,
@@ -435,6 +531,7 @@ private fun AnalogClusterView(
             ) {
                 AnalogTachometer(
                     rpm = telemetry.rpm,
+                    maxRpm = tachMaxRpm,
                     shiftLightRpm = preferences.shiftLightRpm,
                     redlineRpm = preferences.redlineRpm,
                     peakRpm = peaks.maxRpm,
@@ -456,6 +553,7 @@ private fun AnalogClusterView(
             ) {
                 AnalogTachometer(
                     rpm = telemetry.rpm,
+                    maxRpm = tachMaxRpm,
                     shiftLightRpm = preferences.shiftLightRpm,
                     redlineRpm = preferences.redlineRpm,
                     peakRpm = peaks.maxRpm,
@@ -565,6 +663,7 @@ private fun DigitalClusterView(
     peaks: PeakTelemetry,
     history: TelemetryHistory,
     preferences: AppPreferences,
+    tachMaxRpm: Int,
     displaySpeed: Int?,
     peakSpeed: Int,
     displayCoolant: Int?,
@@ -582,6 +681,7 @@ private fun DigitalClusterView(
             ) {
                 DigitalRpmHeroCard(
                     rpm = telemetry.rpm,
+                    maxRpm = tachMaxRpm,
                     shiftLightRpm = preferences.shiftLightRpm,
                     redlineRpm = preferences.redlineRpm,
                     peakRpm = peaks.maxRpm,
@@ -604,6 +704,7 @@ private fun DigitalClusterView(
             )
             DigitalRpmHeroCard(
                 rpm = telemetry.rpm,
+                maxRpm = tachMaxRpm,
                 shiftLightRpm = preferences.shiftLightRpm,
                 redlineRpm = preferences.redlineRpm,
                 peakRpm = peaks.maxRpm,
@@ -717,6 +818,7 @@ private fun HybridClusterView(
     peaks: PeakTelemetry,
     history: TelemetryHistory,
     preferences: AppPreferences,
+    tachMaxRpm: Int,
     displaySpeed: Int?,
     peakSpeed: Int,
     displayCoolant: Int?,
@@ -734,6 +836,7 @@ private fun HybridClusterView(
             ) {
                 AnalogTachometer(
                     rpm = telemetry.rpm,
+                    maxRpm = tachMaxRpm,
                     shiftLightRpm = preferences.shiftLightRpm,
                     redlineRpm = preferences.redlineRpm,
                     peakRpm = peaks.maxRpm,
@@ -789,6 +892,7 @@ private fun HybridClusterView(
         } else {
             AnalogTachometer(
                 rpm = telemetry.rpm,
+                maxRpm = tachMaxRpm,
                 shiftLightRpm = preferences.shiftLightRpm,
                 redlineRpm = preferences.redlineRpm,
                 peakRpm = peaks.maxRpm,
@@ -901,6 +1005,7 @@ private fun MiniReadoutCell(label: String, value: String, valueColor: androidx.c
 private fun LiveFuelEconomyCard(
     fuelEconomy: FuelEconomySnapshot,
     activeTrip: ActiveTripState,
+    isTwoWheeler: Boolean,
     preferences: AppPreferences,
     onOpenMap: () -> Unit,
     onToggleTripRecording: () -> Unit,
@@ -1009,17 +1114,40 @@ private fun LiveFuelEconomyCard(
                 )
                 MiniReadoutCell(
                     label = "EST COST",
-                    value = String.format(Locale.US, "$%.2f", cost),
+                    value = CurrencyFormatter.formatRupee(cost),
                     valueColor = palette.textPrimary,
                 )
             }
 
-            if (fuelEconomy.usingSpeedDensityFallback) {
-                Text(
-                    text = "Estimated via MAP/IAT Speed-Density (${String.format(Locale.US, "%.1fL", preferences.engineDisplacementL)} ${preferences.fuelType.label})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary,
-                )
+            if (fuelEconomy.estimatedRangeKm != null || fuelEconomy.usingSpeedDensityFallback) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (fuelEconomy.usingSpeedDensityFallback) {
+                        val dispText = if (isTwoWheeler) {
+                            "${(preferences.engineDisplacementL * 1000f).roundToInt()}cc"
+                        } else {
+                            String.format(Locale.US, "%.1fL", preferences.engineDisplacementL)
+                        }
+                        Text(
+                            text = "Speed-Density Est. ($dispText · VE ${preferences.volumetricEfficiencyPct}%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+                    fuelEconomy.estimatedRangeKm?.let { rangeKm ->
+                        val dispRange = preferences.speedUnit.convertDistanceFromKm(rangeKm.toDouble()).toInt()
+                        Text(
+                            text = "EST RANGE ~$dispRange ${preferences.speedUnit.distanceLabel()}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.accentCyan,
+                        )
+                    }
+                }
             }
         }
     }

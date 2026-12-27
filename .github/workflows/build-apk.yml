@@ -40,15 +40,8 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Configure .env for Secrets Gradle Plugin
-        env:
-          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
-        run: |
-          if [ -n "$MAPS_API_KEY" ]; then
-            echo "MAPS_API_KEY=$MAPS_API_KEY" > .env
-          else
-            cp .env.example .env
-          fi
+      - name: Configure .env
+        run: cp .env.example .env
 
       - name: Build Debug APK
         run: |
