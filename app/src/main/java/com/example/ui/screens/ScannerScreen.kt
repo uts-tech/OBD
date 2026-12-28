@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
@@ -68,15 +69,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
 import com.example.R
+import com.example.util.getAppCheckDebugToken
 import com.example.data.db.VehicleEntity
 import com.example.data.model.AppPreferences
 import com.example.data.model.BluetoothDeviceItem
@@ -1366,6 +1372,46 @@ private fun CloudAccountCard(
                         text = stringResource(R.string.cloud_sign_out),
                         maxLines = 1,
                     )
+                }
+            }
+
+            if (BuildConfig.DEBUG) {
+                val context = LocalContext.current
+                @Suppress("DEPRECATION")
+                val clipboard = LocalClipboardManager.current
+                val debugToken = remember(context) { getAppCheckDebugToken(context) }
+                var tokenCopied by remember { mutableStateOf(false) }
+
+                if (!debugToken.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (tokenCopied) "Debug token copied!" else "Debug App Check token ready",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (tokenCopied) palette.okEmerald else palette.textSecondary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(debugToken))
+                                tokenCopied = true
+                            },
+                            modifier = Modifier.testTag("copy_appcheck_token_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy App Check debug token",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Copy Token", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
             }
         }
